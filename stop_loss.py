@@ -91,8 +91,7 @@ SCALE_ADSET_SPEND_THRESHOLD = 300.0
 SCALE_ADSET_ROAS_THRESHOLD = 1.0
 # TESTING campaigns get the same rule with their own spend bar.
 #   Pause:   ACTIVE + spend > $200 & ROAS < 1.0;  Restart: recovered to 1.0.
-# (Midnight never restarts TESTING adsets, so a paused one only comes back
-#  the same day if ROAS recovers, or by hand.)
+# Midnight restarts paused TESTING adsets too, unless the name has OFF.
 TESTING_ADSET_STOP_ENABLED = True
 TESTING_ADSET_STOP_SPEND_THRESHOLD = 200.0
 TESTING_ADSET_STOP_ROAS_THRESHOLD = 1.0

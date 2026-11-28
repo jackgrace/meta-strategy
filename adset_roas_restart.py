@@ -4,7 +4,6 @@ Intra-day adset restart on ROAS. Runs every 15 minutes.
 Turn a PAUSED adset back ON during the day when:
 - its campaign is ACTIVE (delivering)
 - its name does not contain OFF
-- its campaign is not a TESTING campaign (paused testing adsets stay off)
 - today it has spent > $50 and its ROAS today is > 1.1
 
 Leaves alone any adset the intraday adset stop-loss would still pause

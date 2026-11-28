@@ -39,8 +39,9 @@ MIN_YESTERDAY_CAMPAIGN_SPEND_ADS = 5.0        # ad rule
 MIDNIGHT_SKIP_TESTING_ADS = True
 # Ad-level midnight restart switched off: midnight only wakes adsets.
 AD_RESTART_ENABLED = False
-# Paused adsets in TESTING campaigns stay paused too (OFF in name or not).
-MIDNIGHT_SKIP_TESTING_ADSETS = True
+# TESTING adsets restart at midnight like the rest (unless OFF in the name).
+# Set True to leave paused TESTING adsets alone.
+MIDNIGHT_SKIP_TESTING_ADSETS = False
 
 # Campaigns whose name matches ALL keywords in any tuple below bypass the
 # "spent > $1 yesterday" gate — their adsets can still restart at midnight
