@@ -715,12 +715,20 @@ def _run_midnight_restart_scheduler():
             logger.error(f"Surf reset failed: {e}")
             _send_stop_loss_failure(f"surf-reset: {type(e).__name__}: {e}")
 
-        try:
-            logger.info("Scheduler: running 12:05am AEST midnight restart")
-            run_midnight_restart()
-        except Exception as e:
-            logger.error(f"Midnight restart failed: {e}")
-            _send_stop_loss_failure(f"midnight-restart: {type(e).__name__}: {e}")
+        # The restart is the one job that must land. Meta's ad-account call
+        # limit is shared with every other tool and midnight is its busiest
+        # moment, so on a failure wait 15 min and try again, up to 3 tries.
+        for attempt in range(1, 4):
+            try:
+                logger.info(f"Scheduler: running 12:05am AEST midnight restart (try {attempt}/3)")
+                run_midnight_restart()
+                break
+            except Exception as e:
+                logger.error(f"Midnight restart failed (try {attempt}/3): {e}")
+                if attempt < 3:
+                    time.sleep(900)
+                else:
+                    _send_stop_loss_failure(f"midnight-restart (3 tries, 15 min apart): {type(e).__name__}: {e}")
 
 
 def start_server():
