@@ -81,7 +81,7 @@ RESTART_ROAS_THRESHOLD = 1.6
 
 # Adset-level stop-loss, every active campaign except TESTING (today's metrics).
 #   Pause:   ACTIVE + spend > $300 & ROAS < 1.0
-#   Restart: PAUSED + spend > $300 & ROAS >= 1.0 (recovered); otherwise the
+#   Restart: PAUSED + spend > $300 & ROAS >= 1.10 (recovered); otherwise the
 #            midnight restart brings it back, unless the adset name has OFF.
 # Non-CBO campaigns use these constants; CBO campaigns use the CBO_* ones
 # below (same numbers, kept separate so they can be tuned apart).
@@ -90,11 +90,15 @@ SCALE_ADSET_ENABLED = False
 SCALE_ADSET_SPEND_THRESHOLD = 300.0
 SCALE_ADSET_ROAS_THRESHOLD = 1.0
 # TESTING campaigns get the same rule with their own spend bar.
-#   Pause:   ACTIVE + spend > $200 & ROAS < 1.0;  Restart: recovered to 1.0.
+#   Pause:   ACTIVE + spend > $200 & ROAS < 1.0;  Restart: recovered to 1.10.
 # Midnight restarts paused TESTING adsets too, unless the name has OFF.
 TESTING_ADSET_STOP_ENABLED = True
 TESTING_ADSET_STOP_SPEND_THRESHOLD = 200.0
 TESTING_ADSET_STOP_ROAS_THRESHOLD = 1.0
+# Same-day restart for any adset the stop-loss paused (CBO, TESTING, other):
+# still over its spend bar and ROAS back to at least this. Higher than the
+# pause bar so an adset hovering at 1.0 doesn't flick on and off.
+ADSET_STOP_RESTART_ROAS = 1.10
 
 # TESTING campaigns — adset-level rule (today's metrics).
 #   Early kill: spend > $50 & (no funnel events OR cost/event > $12)
@@ -150,7 +154,7 @@ TESTING_AD_CHEAP_ATC_PROTECT = 6.0
 # CBO campaigns — adset-level rule (today's metrics). TESTING campaigns use
 # the TESTING rule even when their name also contains CBO.
 #   Pause:   ACTIVE + spend > $500 & ROAS < 1.0
-#   Restart: PAUSED + spend > $500 & ROAS >= 1.0
+#   Restart: PAUSED + spend > $500 & ROAS >= 1.10
 # Flip CBO_ADSET_ENABLED to False to pause the rule without deleting it.
 CBO_ADSET_ENABLED = True
 CBO_ADSET_SPEND_THRESHOLD = 500.0
@@ -781,10 +785,10 @@ def run_stop_loss(config: Config, dry_run: bool = False) -> tuple[list[StopLossA
             ))
             continue
 
-        # RESTART: PAUSED + spend > threshold & ROAS >= threshold (recovered)
+        # RESTART: PAUSED + spend > threshold & ROAS >= 1.10 (recovered)
         if (status == "PAUSED"
             and spend > spend_t
-            and not fail):
+            and roas >= ADSET_STOP_RESTART_ROAS):
 
             if dry_run:
                 action, reason = "would_activate", "dry run"
@@ -1177,10 +1181,10 @@ def run_stop_loss(config: Config, dry_run: bool = False) -> tuple[list[StopLossA
             ))
             continue
 
-        # RESTART: PAUSED + spend > threshold & ROAS >= threshold (recovered)
+        # RESTART: PAUSED + spend > threshold & ROAS >= 1.10 (recovered)
         if (status == "PAUSED"
             and spend > CBO_ADSET_SPEND_THRESHOLD
-            and not why):
+            and roas >= ADSET_STOP_RESTART_ROAS):
 
             if dry_run:
                 action, reason = "would_activate", "dry run"
