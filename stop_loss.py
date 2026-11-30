@@ -92,7 +92,7 @@ SCALE_ADSET_ROAS_THRESHOLD = 1.0
 # TESTING campaigns get the same rule with their own spend bar.
 #   Pause:   ACTIVE + spend > $200 & ROAS < 1.0;  Restart: recovered to 1.10.
 # Midnight restarts paused TESTING adsets too, unless the name has OFF.
-TESTING_ADSET_STOP_ENABLED = True
+TESTING_ADSET_STOP_ENABLED = False
 TESTING_ADSET_STOP_SPEND_THRESHOLD = 200.0
 TESTING_ADSET_STOP_ROAS_THRESHOLD = 1.0
 # Same-day restart for any adset the stop-loss paused (CBO, TESTING, other):
@@ -156,7 +156,7 @@ TESTING_AD_CHEAP_ATC_PROTECT = 6.0
 #   Pause:   ACTIVE + spend > $500 & ROAS < 1.0
 #   Restart: PAUSED + spend > $500 & ROAS >= 1.10
 # Flip CBO_ADSET_ENABLED to False to pause the rule without deleting it.
-CBO_ADSET_ENABLED = True
+CBO_ADSET_ENABLED = False
 CBO_ADSET_SPEND_THRESHOLD = 500.0
 CBO_ADSET_ROAS_THRESHOLD = 1.0
 
