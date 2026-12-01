@@ -95,6 +95,10 @@ SCALE_ADSET_ROAS_THRESHOLD = 1.0
 TESTING_ADSET_STOP_ENABLED = True
 TESTING_ADSET_STOP_SPEND_THRESHOLD = 200.0
 TESTING_ADSET_STOP_ROAS_THRESHOLD = 1.0
+# TESTING second check: spend > $100 & ROAS < 1.0 & cost/ATC > $17 (0 ATCs
+# counts as too expensive). Restart for testing uses the $100 bar.
+TESTING_ADSET_ATC_SPEND_THRESHOLD = 100.0
+TESTING_ADSET_ATC_COST_THRESHOLD = 17.0
 # Same-day restart for any adset the stop-loss paused (CBO, TESTING, other):
 # still over its spend bar and ROAS back to at least this. Higher than the
 # pause bar so an adset hovering at 1.0 doesn't flick on and off.
@@ -752,9 +756,19 @@ def run_stop_loss(config: Config, dry_run: bool = False) -> tuple[list[StopLossA
 
         if _is_testing_campaign(adset_meta[adset_id]["campaign_name"]):
             spend_t, roas_t = TESTING_ADSET_STOP_SPEND_THRESHOLD, TESTING_ADSET_STOP_ROAS_THRESHOLD
+            fail = _adset_roas_fail(spend, roas, spend_t, roas_t)
+            atcs = data.get("atcs", 0)
+            cpa_atc = spend / atcs if atcs > 0 else float("inf")
+            if (not fail and spend > TESTING_ADSET_ATC_SPEND_THRESHOLD
+                    and roas < TESTING_ADSET_STOP_ROAS_THRESHOLD
+                    and cpa_atc > TESTING_ADSET_ATC_COST_THRESHOLD):
+                cpa_txt = f"cost/ATC ${cpa_atc:.2f}" if atcs else "0 ATCs"
+                fail = (f"spend ${spend:.2f}>${TESTING_ADSET_ATC_SPEND_THRESHOLD:.0f} & ROAS {roas:.2f}<"
+                        f"{TESTING_ADSET_STOP_ROAS_THRESHOLD} & {cpa_txt}>${TESTING_ADSET_ATC_COST_THRESHOLD:.0f}")
+            spend_t = min(spend_t, TESTING_ADSET_ATC_SPEND_THRESHOLD)   # restart bar
         else:
             spend_t, roas_t = SCALE_ADSET_SPEND_THRESHOLD, SCALE_ADSET_ROAS_THRESHOLD
-        fail = _adset_roas_fail(spend, roas, spend_t, roas_t)
+            fail = _adset_roas_fail(spend, roas, spend_t, roas_t)
 
         # STOP: spend > $1000 & ROAS < 0.8
         if status == "ACTIVE" and fail:
