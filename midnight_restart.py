@@ -236,38 +236,41 @@ def _fetch_active_campaigns(config: Config) -> dict:
     return out
 
 
-def _fetch_paused_adsets(config: Config) -> list[dict]:
+def _fetch_paused_adsets(config: Config, campaign_ids: set[str] | None = None) -> list[dict]:
     """
-    Fetch all PAUSED adsets in the account.
-    Returns list of {id, name, campaign_id, effective_status}.
+    Fetch PAUSED adsets. With campaign_ids, ask each of those campaigns for
+    its paused adsets (a handful of small calls) instead of paging through
+    every paused adset in the account (1,000+ rows) — kinder to Meta's
+    ad-account call limit. Returns list of {id, name, campaign_id, effective_status}.
     """
-    url = f"{API_BASE}/{config.meta_ad_account_id}/adsets"
-    params = {
-        "access_token": config.meta_access_token,
-        "fields": "id,name,campaign_id,effective_status",
-        "limit": 500,
-        # Only fetch adsets that are individually paused (not blocked by
-        # parent state). Meta's effective_status for these is "PAUSED".
-        "filtering": '[{"field":"effective_status","operator":"IN","value":["PAUSED"]}]',
-    }
-
+    scopes = ([f"{API_BASE}/{cid}/adsets" for cid in sorted(campaign_ids)] if campaign_ids
+              else [f"{API_BASE}/{config.meta_ad_account_id}/adsets"])
     result = []
     page_count = 0
-    while url:
-        page_count += 1
-        data = _http_get_json(config, url, params if page_count == 1 else None)
-        for row in data.get("data", []):
-            result.append({
-                "id": row.get("id"),
-                "name": row.get("name", "Unknown"),
-                "campaign_id": row.get("campaign_id"),
-                "effective_status": row.get("effective_status", "UNKNOWN"),
-            })
-        paging = data.get("paging", {})
-        url = paging.get("next")
-        params = None
+    for url in scopes:
+        params = {
+            "access_token": config.meta_access_token,
+            "fields": "id,name,campaign_id,effective_status",
+            "limit": 500,
+            # Only adsets that are individually paused (not blocked by parent
+            # state). Meta's effective_status for these is "PAUSED".
+            "filtering": '[{"field":"effective_status","operator":"IN","value":["PAUSED"]}]',
+        }
+        while url:
+            page_count += 1
+            data = _http_get_json(config, url, params)
+            params = None
+            for row in data.get("data", []):
+                result.append({
+                    "id": row.get("id"),
+                    "name": row.get("name", "Unknown"),
+                    "campaign_id": row.get("campaign_id"),
+                    "effective_status": row.get("effective_status", "UNKNOWN"),
+                })
+            url = data.get("paging", {}).get("next")
 
-    logger.info(f"Fetched {len(result)} PAUSED adsets across {page_count} pages")
+    logger.info(f"Fetched {len(result)} PAUSED adsets in {page_count} calls"
+                + (f" across {len(campaign_ids)} active campaigns" if campaign_ids else ""))
     return result
 
 
@@ -340,13 +343,16 @@ def run_midnight_restart(config: Config, dry_run: bool = False) -> tuple[list[Mi
     mode = "DRY RUN" if dry_run else "LIVE"
     logger.info(f"=== Midnight restart check [{mode}] ===")
 
-    # Step 1: yesterday's spend per campaign
-    campaign_spend = _fetch_yesterday_campaign_spend(config)
-
     if ADSET_RESTART_ALL_ACTIVE_CAMPAIGNS:
+        # Yesterday's spend (an insights call) is only needed by the ad-level
+        # pass; skip it when that pass is off.
+        campaign_spend = _fetch_yesterday_campaign_spend(config) if AD_RESTART_ENABLED else {}
         campaign_statuses = _fetch_active_campaigns(config)
         active_campaign_ids = set(campaign_statuses)
         return _restart_paused_adsets(config, campaign_spend, campaign_statuses, active_campaign_ids, dry_run)
+
+    # Step 1: yesterday's spend per campaign
+    campaign_spend = _fetch_yesterday_campaign_spend(config)
 
     # Step 2: filter to campaigns matching keywords + spend > $1 yesterday.
     # Any campaign that spent yesterday qualifies — no keyword filter.
@@ -390,7 +396,7 @@ def run_midnight_restart(config: Config, dry_run: bool = False) -> tuple[list[Mi
 def _restart_paused_adsets(config: Config, campaign_spend: dict, campaign_statuses: dict,
                            active_campaign_ids: set, dry_run: bool):
     # Step 4: fetch PAUSED adsets, filter to qualifying campaigns and no OFF
-    paused_adsets = _fetch_paused_adsets(config)
+    paused_adsets = _fetch_paused_adsets(config, active_campaign_ids if ADSET_RESTART_ALL_ACTIVE_CAMPAIGNS else None)
     actions: list[MidnightAction] = []
     activated = 0
     failed = 0
