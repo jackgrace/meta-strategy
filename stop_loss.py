@@ -160,7 +160,7 @@ TESTING_AD_CHEAP_ATC_PROTECT = 6.0
 #   Pause:   ACTIVE + spend > $500 & ROAS < 1.0
 #   Restart: PAUSED + spend > $500 & ROAS >= 1.10
 # Flip CBO_ADSET_ENABLED to False to pause the rule without deleting it.
-CBO_ADSET_ENABLED = True
+CBO_ADSET_ENABLED = False
 CBO_ADSET_SPEND_THRESHOLD = 500.0
 CBO_ADSET_ROAS_THRESHOLD = 1.0
 
