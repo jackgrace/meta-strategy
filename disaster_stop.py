@@ -184,18 +184,23 @@ def run_disaster_midnight(config: Config, dry_run: bool = False) -> list[Disaste
         return []
     yesterday = _today() - timedelta(days=1)
     rows = _fetch(config, yesterday - timedelta(days=_history_days() - 1), yesterday)
-    flagged = evaluate(rows, yesterday)
-    if not flagged:
-        return []
     day_ads = _aggregate([r for r in rows if r["date"] == yesterday], "ad_id")
-    info = fetch_ad_statuses(config, ad_ids=set(flagged))
+    # Every ad that got past the pause spend bar yesterday could have been
+    # paused by this rule at some point in the day — even if late purchases
+    # have since lifted its final ROAS — so all of those get a fresh start.
+    candidates = {a: d for a, d in day_ads.items()
+                  if d["spend"] > LOSS_SPEND and not (SKIP_TESTING and _is_testing(d))}
+    if not candidates:
+        return []
+    flagged = evaluate(rows, yesterday)
+    info = fetch_ad_statuses(config, ad_ids=set(candidates))
     actions: list[DisasterAction] = []
-    for ad_id in flagged:
-        d = day_ads[ad_id]
+    for ad_id, d in candidates.items():
         name, adset_name, ok = _names(info.get(ad_id, {}), d["meta"])
         if ok and info.get(ad_id, {}).get("status") == "PAUSED":
+            why = flagged.get(ad_id) or "recovered by end of day"
             actions.append(_act(config, ad_id, d, name, adset_name, "ACTIVE", "activate",
-                                f"new day — paused yesterday ({flagged[ad_id]})", dry_run))
+                                f"new day — paused yesterday ({why})", dry_run))
     return actions
 
 
