@@ -104,10 +104,14 @@ def _today() -> date:
 
 # ---------------------------------------------------------------- fetching
 
-def _fetch_daily(config: Config, keyword: str | None, matcher, group: str, since: date, until: date) -> list[dict]:
-    """Daily ad rows. keyword=None fetches every campaign."""
+def _fetch_daily(config: Config, keyword: str | None, matcher, group: str, since: date, until: date,
+                 active_only: bool = False) -> list[dict]:
+    """Daily ad rows. keyword=None fetches every campaign.
+    active_only: only campaigns delivering right now (fewer rows, lighter on the API)."""
     url = f"{API_BASE}/{config.meta_ad_account_id}/insights"
     filters = '{"field":"impressions","operator":"GREATER_THAN","value":"0"}'
+    if active_only:
+        filters += ',{"field":"campaign.effective_status","operator":"IN","value":["ACTIVE"]}'
     if keyword:
         filters += ',{"field":"campaign.name","operator":"CONTAIN","value":"' + keyword + '"}'
     params = {
