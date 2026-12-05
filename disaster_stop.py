@@ -8,7 +8,7 @@ An ad at ROAS >= 1.2 today is never paused, whatever its cost per ATC.
 Otherwise, pause an ACTIVE ad for the rest of today if either:
   A. today spend > $120 & 0 purchases today
   B. today spend > $150 & today cost/ATC > max(3x peers' 7-day cost/ATC, $30)
-  C. today spend > $150 & ROAS < 1.2 & the whole adset today < 1.2 (whatever purchases or ATCs)
+  C. today spend > $180 & ROAS < 1.2 (adset condition currently off)
      Same-day restart only when the ad's own ROAS gets back to 1.2 — the
      adset recovering isn't enough (pausing the ad lifts the adset itself).
   (A and B are currently switched off — emergency check C only.)
@@ -36,16 +36,17 @@ from testing_ad_rules import _aggregate, _fetch_daily, _names, _today
 
 logger = logging.getLogger(__name__)
 
-DISASTER_STOP_ENABLED = False
+DISASTER_STOP_ENABLED = True
 NO_PURCHASE_SPEND = 120.0      # ~2x target cost per purchase
 ATC_SPEND = 150.0
 ATC_PEER_MULT = 3.0
 ATC_FLOOR = 30.0               # never trigger below $30 per ATC
 PEER_DAYS = 7
 PROTECT_ROAS = 1.2             # ad ROAS today >= this -> never paused
-LOSS_SPEND = 150.0             # ~3x target cost per purchase
+LOSS_SPEND = 180.0
 LOSS_ROAS = 1.2
-LOSS_ADSET_ROAS = 1.2          # only when the whole adset is also below this today
+LOSS_ADSET_ROAS = 1.2          # only when the whole adset is also below this today...
+LOSS_ADSET_CHECK_ENABLED = False  # ...currently off: the ad's own numbers decide
 # Earlier, tighter checks — off: they paused too many ads that were still
 # working. Kept so they can be switched back on.
 NO_PURCHASE_CHECK_ENABLED = False
@@ -62,6 +63,10 @@ class DisasterAction:
     roas_today: float
     action: str  # would_pause | paused | would_activate | activated | failed
     reason: str
+
+
+def _history_days() -> int:
+    return PEER_DAYS if ATC_CHECK_ENABLED else 1
 
 
 def _fetch(config: Config, since: date, until: date) -> list[dict]:
@@ -93,9 +98,10 @@ def evaluate(rows: list[dict], as_of: date, for_restart: bool = False) -> dict[s
         roas = d["revenue"] / spend if spend else 0
         s_day = adsets_day[d["meta"]["adset_id"]]
         adset_roas = s_day["revenue"] / s_day["spend"] if s_day["spend"] else 0
-        if spend > LOSS_SPEND and roas < LOSS_ROAS and (for_restart or adset_roas < LOSS_ADSET_ROAS):
-            reasons[ad_id] = (f"today ${spend:.2f} > ${LOSS_SPEND:.0f} with ROAS {roas:.2f} < {LOSS_ROAS:g}, "
-                              f"adset {adset_roas:.2f}x < {LOSS_ADSET_ROAS:g}")
+        if spend > LOSS_SPEND and roas < LOSS_ROAS and (for_restart or not LOSS_ADSET_CHECK_ENABLED
+                                                        or adset_roas < LOSS_ADSET_ROAS):
+            reasons[ad_id] = (f"today ${spend:.2f} > ${LOSS_SPEND:.0f} with ROAS {roas:.2f} < {LOSS_ROAS:g}"
+                              + (f", adset {adset_roas:.2f}x < {LOSS_ADSET_ROAS:g}" if LOSS_ADSET_CHECK_ENABLED else ""))
             continue
         if not ATC_CHECK_ENABLED or spend <= ATC_SPEND:
             continue
@@ -128,7 +134,7 @@ def run_disaster_stop(config: Config, dry_run: bool = False) -> list[DisasterAct
     if not DISASTER_STOP_ENABLED:
         return []
     today = _today()
-    rows = _fetch(config, today - timedelta(days=PEER_DAYS - 1), today)
+    rows = _fetch(config, today - timedelta(days=_history_days() - 1), today)
     flagged = evaluate(rows, today)
     day_ads = _aggregate([r for r in rows if r["date"] == today], "ad_id")
     # Only ads past the lowest enabled check's spend can have been paused by
@@ -166,7 +172,7 @@ def run_disaster_midnight(config: Config, dry_run: bool = False) -> list[Disaste
     if not DISASTER_STOP_ENABLED:
         return []
     yesterday = _today() - timedelta(days=1)
-    rows = _fetch(config, yesterday - timedelta(days=PEER_DAYS - 1), yesterday)
+    rows = _fetch(config, yesterday - timedelta(days=_history_days() - 1), yesterday)
     flagged = evaluate(rows, yesterday)
     if not flagged:
         return []
@@ -196,8 +202,9 @@ def send_disaster_report(actions: list[DisasterAction], dry_run: bool, config: C
     blocks = [
         {"type": "header", "text": {"type": "plain_text", "text": f"🛡️ {title} — {len(actions)}"}},
         {"type": "context", "elements": [{"type": "mrkdwn", "text": (
-            f"*[{mode}]* All campaigns. Today spend>${LOSS_SPEND:.0f} & ROAS<{LOSS_ROAS:g} & adset ROAS<{LOSS_ADSET_ROAS:g} "
-            f"→ paused for today, back on if the ad itself recovers to {LOSS_ROAS:g}x or at midnight. No OFF added."
+            f"*[{mode}]* All campaigns. Today spend>${LOSS_SPEND:.0f} & ROAS<{LOSS_ROAS:g}"
+            + (f" & adset ROAS<{LOSS_ADSET_ROAS:g}" if LOSS_ADSET_CHECK_ENABLED else "")
+            + f" → paused for today, back on if the ad recovers to {LOSS_ROAS:g}x or at midnight (not TESTING, not OFF). No OFF added."
         )}]},
     ]
     for heading, kinds in groups:
