@@ -18,7 +18,7 @@ Otherwise, pause an ACTIVE ad for the rest of today if either:
 Restart:
   - same day, if neither check applies any more (late purchases / ATCs);
   - at 12:05am, any ad that hit a check yesterday is switched back on,
-    testing ones included, unless the ad or adset name has OFF.
+    unless the ad or adset name has OFF. TESTING campaigns are skipped entirely.
 
 Skips ads / adsets with OFF or RUN in the name.
 """
@@ -47,10 +47,9 @@ LOSS_SPEND = 180.0
 LOSS_ROAS = 1.2
 LOSS_ADSET_ROAS = 1.2          # only when the whole adset is also below this today...
 LOSS_ADSET_CHECK_ENABLED = False  # ...currently off: the ad's own numbers decide
-# TESTING campaigns: second check at a lower spend bar.
-#   today spend > $100 & ROAS < 1.2 & cost/ATC > $20 (0 ATCs counts as over)
-TESTING_ATC_SPEND = 100.0
-TESTING_ATC_COST = 20.0
+# TESTING campaigns are left out of the ad-level stop entirely (never paused,
+# never restarted by it).
+SKIP_TESTING = True
 # Earlier, tighter checks — off: they paused too many ads that were still
 # working. Kept so they can be switched back on.
 NO_PURCHASE_CHECK_ENABLED = False
@@ -79,6 +78,10 @@ def _fetch(config: Config, since: date, until: date) -> list[dict]:
     return rows
 
 
+def _is_testing(d: dict) -> bool:
+    return "TESTING" in d["meta"].get("campaign_name", "").upper()
+
+
 def evaluate(rows: list[dict], as_of: date, for_restart: bool = False) -> dict[str, str]:
     """ad_id -> reason for ads hitting a disaster check on `as_of`.
 
@@ -93,6 +96,8 @@ def evaluate(rows: list[dict], as_of: date, for_restart: bool = False) -> dict[s
     adsets_day = _aggregate([r for r in rows if r["date"] == as_of], "adset_id")
     reasons: dict[str, str] = {}
     for ad_id, d in day_ads.items():
+        if SKIP_TESTING and _is_testing(d):
+            continue
         spend = d["spend"]
         if spend and d["revenue"] / spend >= PROTECT_ROAS:
             continue
@@ -107,13 +112,6 @@ def evaluate(rows: list[dict], as_of: date, for_restart: bool = False) -> dict[s
             reasons[ad_id] = (f"today ${spend:.2f} > ${LOSS_SPEND:.0f} with ROAS {roas:.2f} < {LOSS_ROAS:g}"
                               + (f", adset {adset_roas:.2f}x < {LOSS_ADSET_ROAS:g}" if LOSS_ADSET_CHECK_ENABLED else ""))
             continue
-        if "TESTING" in d["meta"].get("campaign_name", "").upper() and spend > TESTING_ATC_SPEND and roas < LOSS_ROAS:
-            cpa = spend / d["atcs"] if d["atcs"] else float("inf")
-            if cpa > TESTING_ATC_COST:
-                cpa_txt = f"cost/ATC ${cpa:.2f}" if d["atcs"] else "0 ATCs"
-                reasons[ad_id] = (f"TESTING: today ${spend:.2f} > ${TESTING_ATC_SPEND:.0f} with ROAS {roas:.2f} < "
-                                  f"{LOSS_ROAS:g} & {cpa_txt} > ${TESTING_ATC_COST:.0f}")
-                continue
         if not ATC_CHECK_ENABLED or spend <= ATC_SPEND:
             continue
         a7 = ads7[ad_id]
@@ -154,12 +152,9 @@ def run_disaster_stop(config: Config, dry_run: bool = False) -> list[DisasterAct
                      + ([NO_PURCHASE_SPEND] if NO_PURCHASE_CHECK_ENABLED else [])
                      + ([ATC_SPEND] if ATC_CHECK_ENABLED else []))
 
-    def floor(d) -> float:
-        testing = "TESTING" in d["meta"].get("campaign_name", "").upper()
-        return min(base_floor, TESTING_ATC_SPEND) if testing else base_floor
-
     still_bad = evaluate(rows, today, for_restart=True)
-    recover = {a for a, d in day_ads.items() if d["spend"] > floor(d) and a not in still_bad}
+    recover = {a for a, d in day_ads.items()
+               if d["spend"] > base_floor and a not in still_bad and not (SKIP_TESTING and _is_testing(d))}
     day_adsets = _aggregate([r for r in rows if r["date"] == today], "adset_id")
     if not (flagged or recover):
         return []
@@ -218,7 +213,7 @@ def send_disaster_report(actions: list[DisasterAction], dry_run: bool, config: C
         {"type": "context", "elements": [{"type": "mrkdwn", "text": (
             f"*[{mode}]* All campaigns. Today spend>${LOSS_SPEND:.0f} & ROAS<{LOSS_ROAS:g}"
             + (f" & adset ROAS<{LOSS_ADSET_ROAS:g}" if LOSS_ADSET_CHECK_ENABLED else "")
-            + f" → paused for today, back on if the ad recovers to {LOSS_ROAS:g}x or at midnight (unless OFF in name). TESTING also: spend>${TESTING_ATC_SPEND:.0f} & ROAS<{LOSS_ROAS:g} & cost/ATC>${TESTING_ATC_COST:.0f}. No OFF added."
+            + f" → paused for today, back on if the ad recovers to {LOSS_ROAS:g}x or at midnight (unless OFF in name). TESTING campaigns not covered. No OFF added."
         )}]},
     ]
     for heading, kinds in groups:
