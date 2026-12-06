@@ -154,7 +154,12 @@ class TriggerHandler(BaseHTTPRequestHandler):
             try:
                 from cbo_export import build_cbo_export
                 from main import _per_account_configs
-                parts = [build_cbo_export(c) for c in _per_account_configs()]
+                q = parse_qs(urlparse(self.path).query)
+                try:
+                    days = int(q.get("days", ["7"])[0])
+                except ValueError:
+                    days = 7
+                parts = [build_cbo_export(c, days) for c in _per_account_configs()]
                 parts = [p for p in parts if p]
                 body = parts[0] + "".join(p.split("\n", 1)[1] for p in parts[1:]) if parts else "no active campaigns\n"
                 self._respond_text(200, body)

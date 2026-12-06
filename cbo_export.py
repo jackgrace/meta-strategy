@@ -41,11 +41,13 @@ def _sum_actions(items, wanted: str) -> float:
     return sum(float(a.get("value", 0)) for a in items or [] if a.get("action_type") == wanted)
 
 
-def build_cbo_export(config: Config) -> str:
+def build_cbo_export(config: Config, days: int = DAYS) -> str:
+    days = max(3, min(days, 37))
     until = _today() - timedelta(days=1)
-    since = until - timedelta(days=DAYS - 1)
-    dates = [since + timedelta(days=i) for i in range(DAYS)]
+    since = until - timedelta(days=days - 1)
+    dates = [since + timedelta(days=i) for i in range(days)]
     last3 = set(dates[-3:])
+    shown = dates[-DAYS:]   # per-day spend columns: last 7 days only
 
     campaigns = {c["id"]: c.get("name", "") for c in _paged(config, f"{API_BASE}/{config.meta_ad_account_id}/campaigns", {
         "access_token": config.meta_access_token,
@@ -98,9 +100,10 @@ def build_cbo_export(config: Config) -> str:
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["account", "ad_id", "ad_name", "adset", "campaign", "status", "created", "age_days"]
-               + [f"spend_{d:%m-%d}" for d in dates]
-               + ["spend_7d", "spend_3d", "impr_7d", "link_clicks_7d", "ctr_7d", "cpc_7d", "atc_7d", "cost_per_atc_7d",
-                  "purch_7d", "rev_7d", "roas_7d", "purch_3d", "rev_3d", "roas_3d"])
+               + [f"spend_{d:%m-%d}" for d in shown]
+               + ["first2d_spend", "first2d_atc", f"spend_{days}d", "spend_3d", f"impr_{days}d", f"link_clicks_{days}d",
+                  f"ctr_{days}d", f"cpc_{days}d", f"atc_{days}d", f"cost_per_atc_{days}d", f"purch_{days}d",
+                  f"rev_{days}d", f"roas_{days}d", "purch_3d", "rev_3d", "roas_3d"])
     for ad_id, a in ads.items():
         per = daily.get(ad_id, {})
         tot = lambda key, ds=dates: sum(per.get(d, {}).get(key, 0.0) for d in ds)
@@ -109,11 +112,19 @@ def build_cbo_export(config: Config) -> str:
         p7, r7 = tot("purch"), tot("rev")
         p3, r3 = tot("purch", [d for d in dates if d in last3]), tot("rev", [d for d in dates if d in last3])
         try:
-            age = (now - datetime.fromisoformat(a["created"])).days if a["created"] else ""
+            created = datetime.fromisoformat(a["created"]) if a["created"] else None
+            age = (now - created).days if created else ""
         except ValueError:
-            age = ""
+            created, age = None, ""
+        # First 2 days after launch, only when the launch is inside the window.
+        if created and since <= created.date() <= until:
+            first2 = [created.date(), created.date() + timedelta(days=1)]
+            f2_spend, f2_atc = round(tot("spend", first2), 2), int(tot("atc", first2))
+        else:
+            f2_spend = f2_atc = ""
         w.writerow([config.meta_ad_account_id, ad_id, a["name"], a["adset"], a["campaign"], a["status"], a["created"][:10], age]
-                   + [round(per.get(d, {}).get("spend", 0.0), 2) for d in dates]
+                   + [round(per.get(d, {}).get("spend", 0.0), 2) for d in shown]
+                   + [f2_spend, f2_atc]
                    + [round(s7, 2), round(s3, 2), int(impr), int(clicks),
                       round(clicks / impr * 100, 2) if impr else "", round(s7 / clicks, 2) if clicks else "",
                       int(atc), round(s7 / atc, 2) if atc else "", int(p7), round(r7, 2),
