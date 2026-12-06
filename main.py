@@ -308,6 +308,24 @@ def run_testing_clickbait(preview: bool = False) -> dict:
             "per_account": per_account}
 
 
+def run_graduation_report(slack: bool = True) -> dict:
+    """Daily: testing ads ready to move into a CBO (report only)."""
+    from graduation_report import GRADUATION_REPORT_ENABLED, build_graduation, send_graduation_report
+    if not GRADUATION_REPORT_ENABLED:
+        return {"status": "ok", "mode": "DISABLED", "per_account": []}
+    per_account = []
+    for config in _per_account_configs():
+        rows = build_graduation(config)
+        if slack:
+            send_graduation_report(rows, config)
+        per_account.append({"account": config.meta_ad_account_id,
+                            "ads": [{"ad": r.ad_name, "adset": r.adset_name, "ready": r.ready, "spend": round(r.spend, 2),
+                                     "share": round(r.share, 2), "atcs": r.atcs,
+                                     "cost_per_atc": round(r.cost_per_atc, 2) if r.atcs else None,
+                                     "roas": round(r.roas, 2)} for r in rows]})
+    return {"status": "ok", "per_account": per_account}
+
+
 def run_disaster_stop() -> dict:
     """Every 15 min: ad-level disaster stop, all campaigns (pause for today)."""
     return _run_disaster(_run_disaster_stop, "Ad Guard")

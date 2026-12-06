@@ -1,0 +1,108 @@
+"""
+Testing graduation report. Daily Slack post, report only — changes nothing.
+
+For every ACTIVE ad in a TESTING campaign, over the last 7 complete days:
+  ready to graduate when
+    - it took at least half of its adset's spend (Meta's pick), and
+    - it has 5+ add-to-carts, and
+    - cost per add-to-cart is under $10 ($15 for LED products)
+  "watch" when it is Meta's pick but misses the ATC bar — usually the ads
+  that look like winners on spend but lose money.
+
+Ads / adsets with OFF in the name are skipped.
+"""
+
+import logging
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import timedelta
+
+import requests
+
+from config import Config
+from stop_loss import _is_testing_campaign
+from testing_ad_rules import _aggregate, _fetch_daily, _today
+
+logger = logging.getLogger(__name__)
+
+GRADUATION_REPORT_ENABLED = True
+MIN_SHARE = 0.5
+MIN_ATCS = 5
+MAX_COST_PER_ATC = 10.0
+MAX_COST_PER_ATC_LED = 15.0
+MIN_SPEND = 30.0          # ignore ads that have barely started
+
+
+@dataclass
+class GradRow:
+    ad_name: str
+    adset_name: str
+    spend: float
+    share: float
+    atcs: int
+    cost_per_atc: float
+    purchases: int
+    roas: float
+    limit: float
+    ready: bool
+
+
+def _is_led(*names: str) -> bool:
+    return any("LED" in n.upper() for n in names)
+
+
+def build_graduation(config: Config) -> list[GradRow]:
+    yesterday = _today() - timedelta(days=1)
+    rows = _fetch_daily(config, None, _is_testing_campaign, "testing", yesterday - timedelta(days=6), yesterday,
+                        active_only=True)
+    ads = _aggregate(rows, "ad_id")
+    adset_spend = defaultdict(float)
+    for d in ads.values():
+        adset_spend[d["meta"]["adset_id"]] += d["spend"]
+
+    out: list[GradRow] = []
+    for d in ads.values():
+        meta = d["meta"]
+        if "OFF" in (meta["ad_name"] + meta["adset_name"]).upper() or d["spend"] < MIN_SPEND:
+            continue
+        share = d["spend"] / adset_spend[meta["adset_id"]] if adset_spend[meta["adset_id"]] else 0
+        if share < MIN_SHARE:
+            continue
+        limit = MAX_COST_PER_ATC_LED if _is_led(meta["ad_name"], meta["adset_name"], meta["campaign_name"]) else MAX_COST_PER_ATC
+        cpa = d["spend"] / d["atcs"] if d["atcs"] else float("inf")
+        ready = d["atcs"] >= MIN_ATCS and cpa < limit
+        out.append(GradRow(meta["ad_name"], meta["adset_name"], d["spend"], share, d["atcs"], cpa,
+                           d["purchases"], d["revenue"] / d["spend"] if d["spend"] else 0, limit, ready))
+    out.sort(key=lambda r: (not r.ready, -r.spend))
+    return out
+
+
+def send_graduation_report(rows: list[GradRow], config: Config) -> bool:
+    if not rows:
+        return True
+
+    def line(r: GradRow) -> str:
+        cpa = f"${r.cost_per_atc:.2f}/ATC" if r.atcs else "0 ATCs"
+        return (f"• *{r.ad_name}* — `{r.adset_name}` │ ${r.spend:,.0f} ({r.share:.0%} of adset), "
+                f"{r.atcs} ATC, {cpa}, {r.purchases} purch, ROAS {r.roas:.2f}")
+
+    ready = [r for r in rows if r.ready]
+    watch = [r for r in rows if not r.ready]
+    blocks = [
+        {"type": "header", "text": {"type": "plain_text", "text": f"🎓 Testing graduation — {len(ready)} ready"}},
+        {"type": "context", "elements": [{"type": "mrkdwn", "text": (
+            f"Last 7 complete days. Ready = ≥{MIN_SHARE:.0%} of its adset's spend, ≥{MIN_ATCS} ATCs, "
+            f"cost/ATC < ${MAX_COST_PER_ATC:.0f} (LED < ${MAX_COST_PER_ATC_LED:.0f}). Report only.")}]},
+    ]
+    if ready:
+        blocks.append({"type": "section", "text": {"type": "mrkdwn",
+                       "text": "*✅ Ready to move into a CBO*\n" + "\n".join(line(r) for r in ready[:15])}})
+    if watch:
+        blocks.append({"type": "section", "text": {"type": "mrkdwn",
+                       "text": "*⚠️ Meta's pick, but carts too expensive — don't graduate yet*\n"
+                               + "\n".join(line(r) for r in watch[:15])}})
+    try:
+        return requests.post(config.slack_webhook_url, json={"blocks": blocks}, timeout=10).ok
+    except requests.RequestException as e:
+        logger.error(f"Failed to send graduation report: {e}")
+        return False

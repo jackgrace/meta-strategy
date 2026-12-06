@@ -44,6 +44,7 @@ from main import (
     run_creative_dump,
     run_catalog_off,
     run_testing_clickbait,
+    run_graduation_report,
 )
 
 logger = logging.getLogger(__name__)
@@ -91,6 +92,12 @@ class TriggerHandler(BaseHTTPRequestHandler):
             self._run_ad_strikes_endpoint(source="http")
         elif self.path == "/disaster-stop":
             self._run_disaster_stop_endpoint(source="http")
+        elif self.path == "/graduation-report":
+            try:
+                self._respond(200, run_graduation_report())
+            except Exception as e:
+                logger.error(f"Graduation report failed: {e}")
+                self._respond(500, {"status": "error", "message": str(e)})
         elif self.path == "/testing-clickbait-preview":
             try:
                 self._respond(200, run_testing_clickbait(preview=True))
@@ -693,6 +700,12 @@ def _run_cap_report_scheduler():
         except Exception as e:
             logger.error(f"Cap report failed: {e}")
             _send_stop_loss_failure(f"cap-report: {type(e).__name__}: {e}")
+        try:
+            logger.info("Scheduler: running 1am AEST graduation report")
+            run_graduation_report()
+        except Exception as e:
+            logger.error(f"Graduation report failed: {e}")
+            _send_stop_loss_failure(f"graduation-report: {type(e).__name__}: {e}")
 
 
 def _run_midnight_restart_scheduler():
