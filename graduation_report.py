@@ -11,7 +11,9 @@ For every ACTIVE ad in a TESTING campaign, over the last 7 complete days:
   "watch" when it is Meta's pick but misses one of those bars — usually the
   ads that look like winners on spend but lose money.
 
-Ads / adsets with OFF in the name are skipped.
+Ads / adsets with OFF in the name are skipped, and so are ads already named
+WINNER (already graduated). They still count toward their adset's spend, and
+every pause / OFF rule still applies to them — this only affects the report.
 """
 
 import logging
@@ -70,6 +72,8 @@ def build_graduation(config: Config) -> list[GradRow]:
         meta = d["meta"]
         if "OFF" in (meta["ad_name"] + meta["adset_name"]).upper() or d["spend"] < MIN_SPEND:
             continue
+        if "WINNER" in meta["ad_name"].upper():
+            continue   # already graduated — not listed (still counts toward its adset's spend)
         share = d["spend"] / adset_spend[meta["adset_id"]] if adset_spend[meta["adset_id"]] else 0
         if share < MIN_SHARE:
             continue
