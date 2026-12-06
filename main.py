@@ -322,7 +322,8 @@ def run_graduation_report(slack: bool = True) -> dict:
                             "ads": [{"ad": r.ad_name, "adset": r.adset_name, "ready": r.ready, "spend": round(r.spend, 2),
                                      "share": round(r.share, 2), "atcs": r.atcs,
                                      "cost_per_atc": round(r.cost_per_atc, 2) if r.atcs else None,
-                                     "roas": round(r.roas, 2)} for r in rows]})
+                                     "ctr": round(r.ctr, 2), "roas": round(r.roas, 2),
+                                     "why_not": r.why_not} for r in rows]})
     return {"status": "ok", "per_account": per_account}
 
 

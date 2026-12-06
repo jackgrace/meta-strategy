@@ -5,9 +5,11 @@ For every ACTIVE ad in a TESTING campaign, over the last 7 complete days:
   ready to graduate when
     - it took at least half of its adset's spend (Meta's pick), and
     - it has 5+ add-to-carts, and
-    - cost per add-to-cart is under $10 ($15 for LED products)
-  "watch" when it is Meta's pick but misses the ATC bar — usually the ads
-  that look like winners on spend but lose money.
+    - cost per add-to-cart is under $7 ($11 for LED products), and
+    - link CTR is 4% or lower (higher-CTR ads drew cheap curiosity clicks
+      and none of them beat 1.31 ROAS over 30 days)
+  "watch" when it is Meta's pick but misses one of those bars — usually the
+  ads that look like winners on spend but lose money.
 
 Ads / adsets with OFF in the name are skipped.
 """
@@ -28,8 +30,9 @@ logger = logging.getLogger(__name__)
 GRADUATION_REPORT_ENABLED = True
 MIN_SHARE = 0.5
 MIN_ATCS = 5
-MAX_COST_PER_ATC = 10.0
-MAX_COST_PER_ATC_LED = 15.0
+MAX_COST_PER_ATC = 7.0       # GHK / MIK / PDRN (30-day data: under ~$7 -> 1.3-1.7 ROAS)
+MAX_COST_PER_ATC_LED = 11.0  # LED (under ~$11 -> 1.4-2.5 ROAS)
+MAX_CTR = 4.0                # % link CTR; above this = clickbait warning
 MIN_SPEND = 30.0          # ignore ads that have barely started
 
 
@@ -41,10 +44,12 @@ class GradRow:
     share: float
     atcs: int
     cost_per_atc: float
+    ctr: float
     purchases: int
     roas: float
     limit: float
     ready: bool
+    why_not: str = ""
 
 
 def _is_led(*names: str) -> bool:
@@ -70,9 +75,17 @@ def build_graduation(config: Config) -> list[GradRow]:
             continue
         limit = MAX_COST_PER_ATC_LED if _is_led(meta["ad_name"], meta["adset_name"], meta["campaign_name"]) else MAX_COST_PER_ATC
         cpa = d["spend"] / d["atcs"] if d["atcs"] else float("inf")
-        ready = d["atcs"] >= MIN_ATCS and cpa < limit
-        out.append(GradRow(meta["ad_name"], meta["adset_name"], d["spend"], share, d["atcs"], cpa,
-                           d["purchases"], d["revenue"] / d["spend"] if d["spend"] else 0, limit, ready))
+        ctr = d["clicks"] / d["impressions"] * 100 if d.get("impressions") else 0.0
+        misses = []
+        if d["atcs"] < MIN_ATCS:
+            misses.append(f"only {d['atcs']} ATCs")
+        if cpa >= limit:
+            misses.append(f"cost/ATC over ${limit:.0f}")
+        if ctr > MAX_CTR:
+            misses.append(f"CTR {ctr:.1f}% > {MAX_CTR:g}% (clickbait)")
+        out.append(GradRow(meta["ad_name"], meta["adset_name"], d["spend"], share, d["atcs"], cpa, ctr,
+                           d["purchases"], d["revenue"] / d["spend"] if d["spend"] else 0, limit,
+                           not misses, ", ".join(misses)))
     out.sort(key=lambda r: (not r.ready, -r.spend))
     return out
 
@@ -83,8 +96,9 @@ def send_graduation_report(rows: list[GradRow], config: Config) -> bool:
 
     def line(r: GradRow) -> str:
         cpa = f"${r.cost_per_atc:.2f}/ATC" if r.atcs else "0 ATCs"
+        why = f" — _{r.why_not}_" if r.why_not else ""
         return (f"• *{r.ad_name}* — `{r.adset_name}` │ ${r.spend:,.0f} ({r.share:.0%} of adset), "
-                f"{r.atcs} ATC, {cpa}, {r.purchases} purch, ROAS {r.roas:.2f}")
+                f"{r.atcs} ATC, {cpa}, CTR {r.ctr:.1f}%, {r.purchases} purch, ROAS {r.roas:.2f}{why}")
 
     ready = [r for r in rows if r.ready]
     watch = [r for r in rows if not r.ready]
@@ -92,14 +106,15 @@ def send_graduation_report(rows: list[GradRow], config: Config) -> bool:
         {"type": "header", "text": {"type": "plain_text", "text": f"🎓 Testing graduation — {len(ready)} ready"}},
         {"type": "context", "elements": [{"type": "mrkdwn", "text": (
             f"Last 7 complete days. Ready = ≥{MIN_SHARE:.0%} of its adset's spend, ≥{MIN_ATCS} ATCs, "
-            f"cost/ATC < ${MAX_COST_PER_ATC:.0f} (LED < ${MAX_COST_PER_ATC_LED:.0f}). Report only.")}]},
+            f"cost/ATC < ${MAX_COST_PER_ATC:.0f} (LED < ${MAX_COST_PER_ATC_LED:.0f}), CTR ≤ {MAX_CTR:g}%. "
+            f"Going into ROW? Aim for cost/ATC under ~$4. Report only.")}]},
     ]
     if ready:
         blocks.append({"type": "section", "text": {"type": "mrkdwn",
                        "text": "*✅ Ready to move into a CBO*\n" + "\n".join(line(r) for r in ready[:15])}})
     if watch:
         blocks.append({"type": "section", "text": {"type": "mrkdwn",
-                       "text": "*⚠️ Meta's pick, but carts too expensive — don't graduate yet*\n"
+                       "text": "*⚠️ Meta's pick, but misses a bar — don't graduate yet*\n"
                                + "\n".join(line(r) for r in watch[:15])}})
     try:
         return requests.post(config.slack_webhook_url, json={"blocks": blocks}, timeout=10).ok

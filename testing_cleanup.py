@@ -20,6 +20,10 @@ ALL campaigns, ad older than 7 days:
       there is nothing to compare against and the ad is left alone.
       OFF is needed or the midnight restart switches it straight back on)
 
+ALL campaigns except TESTING, slow bleeders (spend too low per day for the
+3-day rules to see):
+  4. 14d spend >= $300 & 14d ROAS < 0.9  -> pause + rename "<name> - OFF LOW ROAS"
+
 Ads with no delivery in the window count as $0 spend. Skips ads / adsets
 with OFF or RUN in the name. OFF keeps them off at midnight.
 """
@@ -66,6 +70,11 @@ T_ATC_SPEND_3D = 100.0         # B. spend > $100 & cost/ATC > $15 & ROAS < 1.0 -
 T_ATC_COST = 15.0
 T_LOSER_SPEND_3D = 200.0       # C. spend > $200 & ROAS < 1.0                  -> OFF LOW ROAS
 T_LOSER_ROAS = 1.0  # and cost/ATC > 1.25x the other ads in its adset (7d)
+# Slow bleeders, last 14 complete days, every campaign except TESTING:
+SLOW_BLEED_ENABLED = True
+SLOW_BLEED_DAYS = 14
+SLOW_BLEED_SPEND = 300.0       # 14d spend >= $300 & 14d ROAS < 0.9 -> OFF LOW ROAS
+SLOW_BLEED_ROAS = 0.9
 
 
 @dataclass
@@ -175,10 +184,14 @@ def run_testing_cleanup(config: Config, dry_run: bool = False) -> list[CleanupAc
     active = _fetch_active_ads(config)
     if not active:
         return []
-    # Last 7 complete days (today excluded), every campaign, one query.
+    # Last 14 complete days (today excluded), every campaign, one query;
+    # the 7-day and 3-day rules use their own slices of it.
     yesterday = _today() - timedelta(days=1)
-    rows = _fetch_daily(config, None, lambda _n: True, "all", yesterday - timedelta(days=6), yesterday,
-                        active_only=True)
+    fetch_days = SLOW_BLEED_DAYS if SLOW_BLEED_ENABLED else 7
+    rows14 = _fetch_daily(config, None, lambda _n: True, "all", yesterday - timedelta(days=fetch_days - 1), yesterday,
+                          active_only=True)
+    metrics14 = _aggregate(rows14, "ad_id")
+    rows = [r for r in rows14 if r["date"] >= yesterday - timedelta(days=6)]
     metrics = _aggregate(rows, "ad_id")
     adset_metrics = _aggregate(rows, "adset_id")
     rows3 = [r for r in rows if r["date"] >= yesterday - timedelta(days=2)]
@@ -200,8 +213,15 @@ def run_testing_cleanup(config: Config, dry_run: bool = False) -> list[CleanupAc
             old_enough = False
 
         fast = _fast_rule(ad, metrics3.get(ad["id"], {}), adset_metrics3.get(ad["adset_id"], {}), now)
+        m14 = metrics14.get(ad["id"], {})
+        s14 = m14.get("spend", 0.0)
+        r14 = m14.get("revenue", 0.0) / s14 if s14 else 0.0
         if fast:
             label, why = fast
+        elif SLOW_BLEED_ENABLED and not _is_testing_campaign(ad["campaign_name"]) \
+                and s14 >= SLOW_BLEED_SPEND and r14 < SLOW_BLEED_ROAS:
+            label, why = "LOW ROAS", (f"{SLOW_BLEED_DAYS}d spend ${s14:.2f} ≥ ${SLOW_BLEED_SPEND:.0f} "
+                                      f"& {SLOW_BLEED_DAYS}d ROAS {r14:.2f} < {SLOW_BLEED_ROAS:g} (slow bleeder)")
         elif ALL_LOW_ROAS_ENABLED and old_enough and spend > ALL_LOW_ROAS_SPEND and roas < ALL_LOW_ROAS \
                 and _atc_too_expensive(m, adset_metrics.get(ad["adset_id"], {})):
             cpa_txt = f"${spend / m['atcs']:.2f}/ATC" if m.get("atcs") else "0 ATCs"
@@ -254,6 +274,8 @@ def send_testing_cleanup_report(actions: list[CleanupAction], dry_run: bool, con
             + (f" │ TESTING, last 3 days: spend>${T_LOSER_SPEND_3D:.0f} & ROAS<{T_LOSER_ROAS:g} → OFF LOW ROAS; "
                f"spend>${T_ATC_SPEND_3D:.0f} & cost/ATC>${T_ATC_COST:.0f} & ROAS<{T_LOSER_ROAS:g} → OFF HIGH CPATC."
                if TESTING_FAST_RULES_ENABLED else "")
+            + (f" │ Non-TESTING, last {SLOW_BLEED_DAYS} days: spend≥${SLOW_BLEED_SPEND:.0f} & ROAS<{SLOW_BLEED_ROAS:g} "
+               f"→ OFF LOW ROAS." if SLOW_BLEED_ENABLED else "")
             + " Remove OFF from the name to bring one back."
         )}]},
     ]

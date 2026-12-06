@@ -117,7 +117,7 @@ def _fetch_daily(config: Config, keyword: str | None, matcher, group: str, since
     params = {
         "access_token": config.meta_access_token,
         "level": "ad",
-        "fields": "ad_id,ad_name,adset_id,adset_name,campaign_id,campaign_name,spend,actions,action_values",
+        "fields": "ad_id,ad_name,adset_id,adset_name,campaign_id,campaign_name,spend,impressions,actions,action_values",
         "time_range": f'{{"since":"{since}","until":"{until}"}}',
         "time_increment": 1,
         "limit": 500,
@@ -178,6 +178,7 @@ def _fetch_daily(config: Config, keyword: str | None, matcher, group: str, since
                 "campaign_name": row.get("campaign_name", "Unknown"),
                 "group": group,
                 "spend": float(row.get("spend", 0)),
+                "impressions": int(float(row.get("impressions", 0) or 0)),
                 "revenue": revenue,
                 "atcs": atcs,
                 "clicks": clicks,
@@ -214,9 +215,11 @@ def _fetch_rows(config: Config, since: date, until: date) -> list[dict]:
 def _aggregate(rows: list[dict], key: str) -> dict:
     out: dict = {}
     for r in rows:
-        t = out.setdefault(r[key], {"spend": 0.0, "revenue": 0.0, "atcs": 0, "clicks": 0, "purchases": 0, "meta": r})
+        t = out.setdefault(r[key], {"spend": 0.0, "revenue": 0.0, "atcs": 0, "clicks": 0, "purchases": 0,
+                                    "impressions": 0, "meta": r})
         for f in ("spend", "revenue", "atcs", "clicks", "purchases"):
             t[f] += r[f]
+        t["impressions"] += r.get("impressions", 0)
     return out
 
 

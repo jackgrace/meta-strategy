@@ -3,6 +3,9 @@ Read-only export for analysis: every ad in the ACTIVE CBO campaigns (TESTING
 excluded) with a per-day spend breakdown for the last 7 complete days, plus
 3-day and 7-day performance. Includes active ads that got little or no spend.
 
+post_id (the Facebook/Instagram post behind the ad) is the same for every
+copy of a creative, so a testing winner can be followed into the CBOs.
+
 Endpoint: GET /cbo-export  (CSV)
 """
 
@@ -63,13 +66,14 @@ def build_cbo_export(config: Config, days: int = DAYS) -> str:
     for cid in campaigns:
         for a in _paged(config, f"{API_BASE}/{cid}/ads", {
             "access_token": config.meta_access_token,
-            "fields": "id,name,effective_status,created_time,adset{name}",
+            "fields": "id,name,effective_status,created_time,adset{name},creative{effective_object_story_id}",
             "limit": 500,
             "filtering": '[{"field":"effective_status","operator":"IN","value":["ACTIVE","PAUSED","ADSET_PAUSED"]}]',
         }):
             ads[a["id"]] = {"name": a.get("name", ""), "status": a.get("effective_status", ""),
                             "created": a.get("created_time", ""), "adset": (a.get("adset") or {}).get("name", ""),
-                            "campaign": campaigns[cid]}
+                            "campaign": campaigns[cid],
+                            "post_id": (a.get("creative") or {}).get("effective_object_story_id", "")}
 
     rows = _paged(config, f"{API_BASE}/{config.meta_ad_account_id}/insights", {
         "access_token": config.meta_access_token,
@@ -94,12 +98,13 @@ def build_cbo_export(config: Config, days: int = DAYS) -> str:
         t["purch"] += _sum_actions(r.get("actions"), "purchase")
         t["rev"] += _sum_actions(r.get("action_values"), "purchase")
         ads.setdefault(r["ad_id"], {"name": r.get("ad_name", ""), "status": "DELETED/ARCHIVED?", "created": "",
-                                    "adset": r.get("adset_name", ""), "campaign": r.get("campaign_name", "")})
+                                    "adset": r.get("adset_name", ""), "campaign": r.get("campaign_name", ""),
+                                    "post_id": ""})
 
     now = datetime.now(timezone.utc)
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["account", "ad_id", "ad_name", "adset", "campaign", "status", "created", "age_days"]
+    w.writerow(["account", "ad_id", "post_id", "ad_name", "adset", "campaign", "status", "created", "age_days"]
                + [f"spend_{d:%m-%d}" for d in shown]
                + ["first2d_spend", "first2d_atc", f"spend_{days}d", "spend_3d", f"impr_{days}d", f"link_clicks_{days}d",
                   f"ctr_{days}d", f"cpc_{days}d", f"atc_{days}d", f"cost_per_atc_{days}d", f"purch_{days}d",
@@ -122,7 +127,7 @@ def build_cbo_export(config: Config, days: int = DAYS) -> str:
             f2_spend, f2_atc = round(tot("spend", first2), 2), int(tot("atc", first2))
         else:
             f2_spend = f2_atc = ""
-        w.writerow([config.meta_ad_account_id, ad_id, a["name"], a["adset"], a["campaign"], a["status"], a["created"][:10], age]
+        w.writerow([config.meta_ad_account_id, ad_id, a.get("post_id", ""), a["name"], a["adset"], a["campaign"], a["status"], a["created"][:10], age]
                    + [round(per.get(d, {}).get("spend", 0.0), 2) for d in shown]
                    + [f2_spend, f2_atc]
                    + [round(s7, 2), round(s3, 2), int(impr), int(clicks),
