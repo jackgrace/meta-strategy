@@ -130,6 +130,14 @@ class TriggerHandler(BaseHTTPRequestHandler):
             except Exception as e:
                 logger.error(f"Catalog inventory failed: {e}")
                 self._respond(500, {"status": "error", "message": str(e)})
+        elif self.path.startswith("/cbo-export"):
+            try:
+                from cbo_export import build_cbo_export
+                from main import _per_account_configs
+                self._respond_text(200, "".join(build_cbo_export(c) for c in _per_account_configs()))
+            except Exception as e:
+                logger.error(f"CBO export failed: {e}")
+                self._respond(500, {"status": "error", "message": str(e)})
         elif self.path == "/midnight-restart-preview":
             try:
                 self._respond(200, run_midnight_restart_preview())
