@@ -59,7 +59,13 @@ STARVE_SPEND_3D = 5.0
 STARVE_ADSET_SPEND_3D = 150.0
 NO_ATC_SPEND_3D = 100.0        # B. 3d spend > $100 & 0 ATCs                        -> OFF NO ATC
 LOSER_SPEND_3D = 150.0         # C. 3d spend > $150 & 3d ROAS < 0.8                 -> OFF LOW ROAS
-LOSER_ROAS_3D = 0.8  # and cost/ATC > 1.25x the other ads in its adset (7d)
+LOSER_ROAS_3D = 0.8
+# TESTING, last 3 complete days (never touches ROAS >= 1.0):
+TESTING_FAST_RULES_ENABLED = True
+T_ATC_SPEND_3D = 100.0         # B. spend > $100 & cost/ATC > $15 & ROAS < 1.0 -> OFF HIGH CPATC
+T_ATC_COST = 15.0
+T_LOSER_SPEND_3D = 200.0       # C. spend > $200 & ROAS < 1.0                  -> OFF LOW ROAS
+T_LOSER_ROAS = 1.0  # and cost/ATC > 1.25x the other ads in its adset (7d)
 
 
 @dataclass
@@ -99,10 +105,22 @@ def _atc_too_expensive(ad: dict, adset: dict) -> bool:
 
 
 def _fast_rule(ad: dict, m3: dict, adset3: dict, now: datetime) -> tuple[str, str] | None:
-    """3-day rules (non-TESTING). Returns (label, reason) or None."""
-    if not FAST_RULES_ENABLED or _is_testing_campaign(ad["campaign_name"]):
-        return None
+    """3-day rules. Returns (label, reason) or None."""
     s3 = m3.get("spend", 0.0)
+    if _is_testing_campaign(ad["campaign_name"]):
+        if not TESTING_FAST_RULES_ENABLED:
+            return None
+        r3 = m3.get("revenue", 0.0) / s3 if s3 else 0.0
+        if s3 > T_LOSER_SPEND_3D and r3 < T_LOSER_ROAS:
+            return "LOW ROAS", f"TESTING 3d spend ${s3:.2f} > ${T_LOSER_SPEND_3D:.0f} & ROAS {r3:.2f} < {T_LOSER_ROAS:g}"
+        atcs = m3.get("atcs", 0)
+        cpa = s3 / atcs if atcs else float("inf")
+        if s3 > T_ATC_SPEND_3D and cpa > T_ATC_COST and r3 < T_LOSER_ROAS:
+            cpa_txt = f"${cpa:.2f}/ATC" if atcs else "0 ATCs"
+            return "HIGH CPATC", f"TESTING 3d spend ${s3:.2f} > ${T_ATC_SPEND_3D:.0f}, {cpa_txt} > ${T_ATC_COST:.0f}, ROAS {r3:.2f} < {T_LOSER_ROAS:g}"
+        return None
+    if not FAST_RULES_ENABLED:
+        return None
     if s3 > NO_ATC_SPEND_3D and m3.get("atcs", 0) == 0:
         return "NO ATC", f"3d spend ${s3:.2f} > ${NO_ATC_SPEND_3D:.0f} with 0 ATCs"
     r3 = m3.get("revenue", 0.0) / s3 if s3 else 0.0
@@ -233,10 +251,13 @@ def send_testing_cleanup_report(actions: list[CleanupAction], dry_run: bool, con
             + (f" │ Non-TESTING, last 3 days: spend>${NO_ATC_SPEND_3D:.0f} & 0 ATCs → OFF NO ATC; "
                f"spend>${LOSER_SPEND_3D:.0f} & ROAS<{LOSER_ROAS_3D} → OFF LOW ROAS; ad ≥{STARVE_MIN_AGE_DAYS}d old & "
                f"spend<${STARVE_SPEND_3D:.0f} (adset ≥${STARVE_ADSET_SPEND_3D:.0f}) → OFF LOW SPEND" if FAST_RULES_ENABLED else "")
+            + (f" │ TESTING, last 3 days: spend>${T_LOSER_SPEND_3D:.0f} & ROAS<{T_LOSER_ROAS:g} → OFF LOW ROAS; "
+               f"spend>${T_ATC_SPEND_3D:.0f} & cost/ATC>${T_ATC_COST:.0f} & ROAS<{T_LOSER_ROAS:g} → OFF HIGH CPATC."
+               if TESTING_FAST_RULES_ENABLED else "")
             + " Remove OFF from the name to bring one back."
         )}]},
     ]
-    for label in ("NO ATC", "LOW ROAS", "LOW SPEND"):
+    for label in ("NO ATC", "HIGH CPATC", "LOW ROAS", "LOW SPEND"):
         group = [a for a in actions if a.label == label]
         if not group:
             continue

@@ -43,6 +43,7 @@ from main import (
     run_catalog_inventory,
     run_creative_dump,
     run_catalog_off,
+    run_testing_clickbait,
 )
 
 logger = logging.getLogger(__name__)
@@ -90,6 +91,12 @@ class TriggerHandler(BaseHTTPRequestHandler):
             self._run_ad_strikes_endpoint(source="http")
         elif self.path == "/disaster-stop":
             self._run_disaster_stop_endpoint(source="http")
+        elif self.path == "/testing-clickbait-preview":
+            try:
+                self._respond(200, run_testing_clickbait(preview=True))
+            except Exception as e:
+                logger.error(f"Clickbait preview failed: {e}")
+                self._respond(500, {"status": "error", "message": str(e)})
         elif self.path in ("/testing-cleanup-preview", "/testing-cleanup?dry=1"):
             try:
                 self._respond(200, run_testing_cleanup(preview=True))
@@ -641,6 +648,12 @@ def _run_stop_loss_scheduler():
         except Exception as e:
             logger.error(f"Adset ROAS restart failed: {e}")
             _send_stop_loss_failure(f"adset-roas-restart: {type(e).__name__}: {e}")
+        try:
+            logger.info("Scheduler: running 15-min testing clickbait stop")
+            run_testing_clickbait()
+        except Exception as e:
+            logger.error(f"Testing clickbait failed: {e}")
+            _send_stop_loss_failure(f"testing-clickbait: {type(e).__name__}: {e}")
         try:
             logger.info("Scheduler: running 15-min ad disaster stop")
             run_disaster_stop()

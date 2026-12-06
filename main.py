@@ -292,6 +292,22 @@ def _run_disaster(fn, title: str) -> dict:
     return {"status": "ok", "mode": "DRY RUN" if dry_run else "LIVE", "per_account": per_account}
 
 
+def run_testing_clickbait(preview: bool = False) -> dict:
+    """Every 15 min: TESTING ads with spend but no add-to-carts. preview=True changes nothing."""
+    from testing_clickbait import run_testing_clickbait as _run, send_clickbait_report
+    dry_run = preview or _dry_run()
+    per_account = []
+    for config in _per_account_configs():
+        actions = _run(config, dry_run=dry_run)
+        if not preview:
+            send_clickbait_report(actions, dry_run, config)
+        per_account.append({"account": config.meta_ad_account_id,
+                            "ads": [{"ad": a.ad_name, "adset": a.adset_name, "action": a.action, "reason": a.reason}
+                                    for a in actions]})
+    return {"status": "ok", "mode": "PREVIEW (nothing changed)" if preview else ("DRY RUN" if dry_run else "LIVE"),
+            "per_account": per_account}
+
+
 def run_disaster_stop() -> dict:
     """Every 15 min: ad-level disaster stop, all campaigns (pause for today)."""
     return _run_disaster(_run_disaster_stop, "Ad Guard")
@@ -315,6 +331,7 @@ def run_testing_cleanup(preview: bool = False) -> dict:
             "account": config.meta_ad_account_id,
             "no_atc": sum(1 for a in actions if a.label == "NO ATC"),
             "low_roas": sum(1 for a in actions if a.label == "LOW ROAS"),
+            "high_cpatc": sum(1 for a in actions if a.label == "HIGH CPATC"),
             "low_spend": sum(1 for a in actions if a.label == "LOW SPEND"),
             "failed": sum(1 for a in actions if a.action in ("failed", "paused (rename failed)")),
         }
