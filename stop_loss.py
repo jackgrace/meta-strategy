@@ -157,11 +157,11 @@ TESTING_AD_CHEAP_ATC_PROTECT = 6.0
 
 # CBO campaigns — adset-level rule (today's metrics). TESTING campaigns use
 # the TESTING rule even when their name also contains CBO.
-#   Pause:   ACTIVE + spend > $500 & ROAS < 1.0
-#   Restart: PAUSED + spend > $500 & ROAS >= 1.10
+#   Pause:   ACTIVE + spend > $1000 & ROAS < 1.0
+#   Restart: PAUSED + spend > $1000 & ROAS >= 1.10
 # Flip CBO_ADSET_ENABLED to False to pause the rule without deleting it.
 CBO_ADSET_ENABLED = True
-CBO_ADSET_SPEND_THRESHOLD = 500.0
+CBO_ADSET_SPEND_THRESHOLD = 1000.0
 CBO_ADSET_ROAS_THRESHOLD = 1.0
 
 # CBO ad-level rules (today's metrics), keyed by adset-name keyword.
