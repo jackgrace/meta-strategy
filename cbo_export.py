@@ -24,7 +24,7 @@ DAYS = 7
 
 
 def _in_scope(campaign_name: str) -> bool:
-    return _is_cbo_campaign(campaign_name) and not _is_testing_campaign(campaign_name)
+    return True   # every ACTIVE campaign; the campaign column tells them apart
 
 
 def _paged(config: Config, url: str, params: dict) -> list[dict]:
@@ -54,7 +54,7 @@ def build_cbo_export(config: Config) -> str:
         "filtering": '[{"field":"effective_status","operator":"IN","value":["ACTIVE"]}]',
     }) if _in_scope(c.get("name", ""))}
     if not campaigns:
-        return "no active CBO campaigns\n"
+        return ""
 
     # Ads currently in those campaigns (any status except deleted/archived), with age.
     ads: dict[str, dict] = {}
@@ -97,7 +97,7 @@ def build_cbo_export(config: Config) -> str:
     now = datetime.now(timezone.utc)
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["ad_id", "ad_name", "adset", "campaign", "status", "created", "age_days"]
+    w.writerow(["account", "ad_id", "ad_name", "adset", "campaign", "status", "created", "age_days"]
                + [f"spend_{d:%m-%d}" for d in dates]
                + ["spend_7d", "spend_3d", "impr_7d", "link_clicks_7d", "ctr_7d", "cpc_7d", "atc_7d", "cost_per_atc_7d",
                   "purch_7d", "rev_7d", "roas_7d", "purch_3d", "rev_3d", "roas_3d"])
@@ -112,7 +112,7 @@ def build_cbo_export(config: Config) -> str:
             age = (now - datetime.fromisoformat(a["created"])).days if a["created"] else ""
         except ValueError:
             age = ""
-        w.writerow([ad_id, a["name"], a["adset"], a["campaign"], a["status"], a["created"][:10], age]
+        w.writerow([config.meta_ad_account_id, ad_id, a["name"], a["adset"], a["campaign"], a["status"], a["created"][:10], age]
                    + [round(per.get(d, {}).get("spend", 0.0), 2) for d in dates]
                    + [round(s7, 2), round(s3, 2), int(impr), int(clicks),
                       round(clicks / impr * 100, 2) if impr else "", round(s7 / clicks, 2) if clicks else "",
