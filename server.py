@@ -90,6 +90,12 @@ class TriggerHandler(BaseHTTPRequestHandler):
             self._run_ad_strikes_endpoint(source="http")
         elif self.path == "/disaster-stop":
             self._run_disaster_stop_endpoint(source="http")
+        elif self.path in ("/testing-cleanup-preview", "/testing-cleanup?dry=1"):
+            try:
+                self._respond(200, run_testing_cleanup(preview=True))
+            except Exception as e:
+                logger.error(f"Clean-up preview failed: {e}")
+                self._respond(500, {"status": "error", "message": str(e)})
         elif self.path == "/testing-cleanup":
             self._run_testing_cleanup_endpoint(source="http")
         elif self.path == "/cap-report":

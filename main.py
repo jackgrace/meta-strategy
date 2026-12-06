@@ -302,21 +302,28 @@ def run_disaster_midnight() -> dict:
     return _run_disaster(_run_disaster_midnight, "Ad Guard — midnight")
 
 
-def run_testing_cleanup() -> dict:
-    """12:05am: ads >7 days old — TESTING: OFF LOW ROAS / OFF LOW SPEND; SCALE: OFF LOW SPEND (last 7 days)."""
-    dry_run = _dry_run()
+def run_testing_cleanup(preview: bool = False) -> dict:
+    """12:05am clean-up (7-day and 3-day rules). preview=True: dry run, no Slack, lists the ads."""
+    dry_run = preview or _dry_run()
     per_account = []
     for config in _per_account_configs():
         logger.info(f"--- Testing clean-up: account {config.meta_ad_account_id} ---")
         actions = _run_testing_cleanup(config, dry_run=dry_run)
-        send_testing_cleanup_report(actions, dry_run, config)
-        per_account.append({
+        if not preview:
+            send_testing_cleanup_report(actions, dry_run, config)
+        entry = {
             "account": config.meta_ad_account_id,
+            "no_atc": sum(1 for a in actions if a.label == "NO ATC"),
             "low_roas": sum(1 for a in actions if a.label == "LOW ROAS"),
             "low_spend": sum(1 for a in actions if a.label == "LOW SPEND"),
             "failed": sum(1 for a in actions if a.action in ("failed", "paused (rename failed)")),
-        })
-    return {"status": "ok", "mode": "DRY RUN" if dry_run else "LIVE", "per_account": per_account}
+        }
+        if preview:
+            entry["ads"] = [{"ad": a.ad_name, "campaign": a.campaign_name, "adset": a.adset_name,
+                             "label": a.label, "reason": a.reason} for a in actions]
+        per_account.append(entry)
+    return {"status": "ok", "mode": "PREVIEW (nothing changed)" if preview else ("DRY RUN" if dry_run else "LIVE"),
+            "per_account": per_account}
 
 
 def run_cap_report() -> dict:
