@@ -47,7 +47,7 @@ TESTING_CLEANUP_ENABLED = True
 SCALE_LOW_SPEND_ENABLED = True
 ALL_LOW_SPEND_ENABLED = True  # LOW SPEND on every campaign, not just TESTING / SCALE
 MIN_AD_AGE_DAYS = 7
-LOW_ROAS_ENABLED = False      # OFF LOW ROAS paused; OFF LOW SPEND still runs
+LOW_ROAS_ENABLED = True       # TESTING: 7d spend > $175 & 7d ROAS < 1.0 -> OFF LOW ROAS
 LOW_ROAS_SPEND = 175.0
 LOW_ROAS = 1.0
 LOW_SPEND = 10.0
@@ -276,6 +276,8 @@ def send_testing_cleanup_report(actions: list[CleanupAction], dry_run: bool, con
                if TESTING_FAST_RULES_ENABLED else "")
             + (f" │ Non-TESTING, last {SLOW_BLEED_DAYS} days: spend≥${SLOW_BLEED_SPEND:.0f} & ROAS<{SLOW_BLEED_ROAS:g} "
                f"→ OFF LOW ROAS." if SLOW_BLEED_ENABLED else "")
+            + (f" │ TESTING, last 7 days, ad >{MIN_AD_AGE_DAYS} days old: spend>${LOW_ROAS_SPEND:.0f} & ROAS<{LOW_ROAS:g} "
+               f"→ OFF LOW ROAS." if LOW_ROAS_ENABLED else "")
             + " Remove OFF from the name to bring one back."
         )}]},
     ]
