@@ -303,12 +303,26 @@ def _active_testing_campaigns(config: Config) -> list[str]:
     return out
 
 
+def _lifetime(config: Config, object_id: str) -> dict:
+    """Since-launch totals for one ad set (Meta's lifetime insights)."""
+    data = _http_get_json(config, f"{API_BASE}/{object_id}/insights", {
+        "access_token": config.meta_access_token, "fields": "spend,actions,action_values", "date_preset": "maximum"})
+    m = _zero()
+    for r in data.get("data", []):
+        m["spend"] += float(r.get("spend", 0) or 0)
+        m["revenue"] += sum(float(a.get("value", 0)) for a in r.get("action_values") or [] if a.get("action_type") == "purchase")
+        m["purchases"] += sum(float(a.get("value", 0)) for a in r.get("actions") or [] if a.get("action_type") == "purchase")
+    return m
+
+
 def run_fast_testing_midnight(config: Config, dry_run: bool = False) -> list[FastAction]:
-    """12:05am: undo leftovers of the earlier strike system — restart anything still tagged
-    FAST PAUSE and drop the tag (those pauses were based on cart cost, which the backtest
-    showed does not predict ROAS). A no-op once none are left."""
+    """12:05am: clear leftovers of the earlier cart-cost strike system (tag " - FAST PAUSE").
+    An ad set is restarted only if today's rules would keep it running; one that already
+    fails a checkpoint stays off and is renamed with the matching OFF tag instead. Ads
+    (no ad-level rules any more) are simply restarted. A no-op once none are left."""
     if not (FAST_TESTING_ENABLED and FAST_TESTING_LIVE) or dry_run:
         return []
+    refresh_cpa(config)
     tag = TAG_PAUSE.strip(" -")
     actions: list[FastAction] = []
     for cid in _active_testing_campaigns(config):
@@ -324,16 +338,31 @@ def run_fast_testing_midnight(config: Config, dry_run: bool = False) -> list[Fas
                     name = o.get("name", "")
                     if o.get("status") != "PAUSED" or tag not in name or "OFF" in name.upper():
                         continue
-                    act = FastAction(o["id"], name, name, "restart", "restarted",
-                                     "cart-cost pause undone", "adset" if edge == "adsets" else "ad")
-                    ok, err = _update_ad_status(config, o["id"], "ACTIVE")
-                    if not ok:
-                        act.action, act.reason = "failed", f"restart failed: {err}"
-                    else:
-                        renamed, rerr = _rename(config, o["id"], name.replace(TAG_PAUSE, ""))
+                    level = "adset" if edge == "adsets" else "ad"
+                    base = name.replace(TAG_PAUSE, "")
+                    kill = None
+                    if level == "adset":
+                        try:
+                            kill = kill_reason(_lifetime(config, o["id"]), _is_led(name))
+                        except Exception as e:
+                            logger.error(f"Fast testing midnight: lifetime check failed for {o['id']}, leaving it paused: {e}")
+                            continue
+                    if kill:
+                        off_tag, why = kill
+                        act = FastAction(o["id"], base, base, "off", "turned_off", why + " — left off at midnight", level)
+                        renamed, rerr = _rename(config, o["id"], base + off_tag)
                         if not renamed:
-                            act.action, act.reason = "restarted (rename failed)", rerr
-                    logger.info(f"Fast testing midnight: {act.action} {o['id']} ({name})")
+                            act.action, act.reason = "turned_off (rename failed)", f"{act.reason} — {rerr}"
+                    else:
+                        act = FastAction(o["id"], base, base, "restart", "restarted", "cart-cost pause undone", level)
+                        ok, err = _update_ad_status(config, o["id"], "ACTIVE")
+                        if not ok:
+                            act.action, act.reason = "failed", f"restart failed: {err}"
+                        else:
+                            renamed, rerr = _rename(config, o["id"], base)
+                            if not renamed:
+                                act.action, act.reason = "restarted (rename failed)", rerr
+                    logger.info(f"Fast testing midnight: {act.action} {level} {o['id']} ({name})")
                     actions.append(act)
                 url = data.get("paging", {}).get("next")
     return actions
