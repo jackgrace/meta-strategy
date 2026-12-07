@@ -7,14 +7,18 @@ Ad set level catches spend spread thin across several ads (e.g. $100 over 5 ads
 for 4 ATCs, where no single ad reaches a gate).
 Purchases report late, so they are only used to PROTECT, never to kill.
 
-KILL GATES (GHK / MIK / PDRN; LED in brackets) — same for ads and ad sets:
-  1. spend >= $30 ($45) and 0 add-to-carts
-  2. spend >= $60 ($90) and cost/ATC > $15 ($22)
-  3. spend >= $100 ($150) and cost/ATC > $10 ($15),
-     or CTR > 4% with cost/ATC > $7 ($11)   (cheap curiosity clicks)
+BAR = cost per add-to-cart that still makes 1.5 ROAS, recalculated daily from
+the account's last 14 days, LED and MIK/GHK separately (see refresh_bar).
+At a $7 bar ($11 LED) the gates come out at the old static numbers.
+
+KILL GATES — same for ads and ad sets:
+  1. spend >= 4x bar and 0 add-to-carts                    ($28 at a $7 bar)
+  2. spend >= 8.5x bar and cost/ATC > 2.1x bar              ($60, >$15)
+  3. spend >= 14x bar and cost/ATC > 1.4x bar,              ($98, >$10)
+     or CTR > 4% with cost/ATC > the bar   (cheap curiosity clicks)
   Protected: a purchase with ROAS >= 1.0.
   Held (whole picture): a failure is ignored when the previous 3 complete days
-  were good — spend >= $30 and either >= 3 ATCs at <= $7/ATC ($11 LED) with
+  were good — spend >= $30 and either >= 3 ATCs at or under the bar with
   CTR <= 4%, or a purchase at ROAS >= 1.3.
 
 STRIKES:
@@ -24,7 +28,7 @@ STRIKES:
   2nd fail -> paused, renamed "<name> - OFF FAST" (OFF = never restarted).
 
 EARLY WINNER alert (Slack only, nothing changed): ad with spend >= $50,
-  >= 5 ATCs, cost/ATC <= $7 ($11), CTR <= 4%, not already named WINNER.
+  >= 5 ATCs, cost/ATC <= the bar, CTR <= 4%, not already named WINNER.
 
 Skips ads / adsets with OFF or RUN in the name.
 FAST_TESTING_LIVE = False -> preview: Slack shows "would pause", nothing changes.
@@ -46,17 +50,33 @@ from testing_ad_rules import _aggregate, _fetch_daily, _today
 logger = logging.getLogger(__name__)
 
 FAST_TESTING_ENABLED = True
-FAST_TESTING_LIVE = False      # preview first; True = actually pause / rename / restart
+FAST_TESTING_LIVE = True       # False = preview (Slack "would pause", nothing changes)
 ADSET_GATES_ENABLED = True
 LOOKBACK_DAYS = 7              # only ads / ad sets launched in the last 7 days are judged since launch
 
-G1_SPEND, G1_SPEND_LED = 30.0, 45.0
-G2_SPEND, G2_SPEND_LED = 60.0, 90.0
-G2_CPA, G2_CPA_LED = 15.0, 22.0
-G3_SPEND, G3_SPEND_LED = 100.0, 150.0
-G3_CPA, G3_CPA_LED = 10.0, 15.0
+# ---- Dynamic bar ----------------------------------------------------------
+# The "bar" is the cost per add-to-cart that still makes TARGET_ROAS, worked out
+# daily from the whole account's last 14 days (all active campaigns), split
+# LED vs everything else (MIK / GHK / PDRN):
+#     bar = (revenue / add-to-carts) / TARGET_ROAS
+# i.e. what an add-to-cart is currently worth, divided by the ROAS we need.
+# It moves with AOV and cart-to-purchase rate, but stays tied to profit (a
+# plain account average would drift worse whenever the whole account dips).
+# Falls back to the static bars below with too little data, and is clamped to
+# 0.6x-1.5x of them so a tracking glitch can't produce silly gates.
+DYNAMIC_BAR_ENABLED = True
+TARGET_ROAS = 1.5
+BASELINE_DAYS = 14             # complete days, ending 2 days ago (late purchases)
+BASELINE_MIN_ATCS = 150
+STATIC_BAR = {"core": 7.0, "led": 11.0}
+BAR_CLAMP = (0.6, 1.5)
+
+# Every gate is a multiple of the bar (at bar $7 these are $28 / $60 & $15 / $98 & $10):
+G1_SPEND_X = 4.0               # spend >= 4x bar with 0 ATCs (should have ~4 by now)
+G2_SPEND_X, G2_CPA_X = 8.5, 2.1
+G3_SPEND_X, G3_CPA_X = 14.0, 1.4
 CLICKBAIT_CTR = 4.0
-CLICKBAIT_CPA, CLICKBAIT_CPA_LED = 7.0, 11.0
+CLICKBAIT_CPA_X = 1.0
 PROTECT_ROAS = 1.0             # >= 1 purchase and ROAS >= this -> never killed here
 TODAY_PROTECT_ROAS = 1.10      # ...or a purchase today at ROAS >= this
 
@@ -67,7 +87,7 @@ HOLD_ROAS = 1.3
 
 WIN_SPEND = 50.0
 WIN_ATCS = 5
-WIN_CPA, WIN_CPA_LED = 7.0, 11.0
+# winner bar = the bar itself
 WIN_CTR = 4.0
 
 TAG_PAUSE = " - FAST PAUSE"
@@ -75,6 +95,9 @@ TAG_SECOND = " - 2ND CHANCE"
 TAG_OFF = " - OFF FAST"
 
 _notified: dict[tuple[str, str], date] = {}   # (id, kind) -> day already posted (in memory)
+_bar: dict[str, float] = dict(STATIC_BAR)      # current bars, set per account per run
+_bar_info: dict[str, str] = {}
+_bar_cache: dict[str, tuple[date, dict, dict]] = {}   # account -> (day, bars, info)
 
 
 @dataclass
@@ -104,14 +127,55 @@ def _metrics(m: dict) -> tuple[float, int, float, float, float]:
     return spend, atcs, cpa, ctr, roas
 
 
+def _gates(led: bool) -> dict:
+    b = _bar["led" if led else "core"]
+    return {"bar": b, "g1": G1_SPEND_X * b, "g2": G2_SPEND_X * b, "c2": G2_CPA_X * b,
+            "g3": G3_SPEND_X * b, "c3": G3_CPA_X * b, "cb": CLICKBAIT_CPA_X * b}
+
+
+def refresh_bar(config: Config) -> dict[str, float]:
+    """Set _bar for this account from the last 14 days (cached for the day)."""
+    global _bar, _bar_info
+    today = _today()
+    cached = _bar_cache.get(config.meta_ad_account_id)
+    if cached and cached[0] == today:
+        _bar, _bar_info = dict(cached[1]), dict(cached[2])
+        return _bar
+    bars, info = dict(STATIC_BAR), {k: "static" for k in STATIC_BAR}
+    if DYNAMIC_BAR_ENABLED:
+        until = today - timedelta(days=2)
+        try:
+            rows = _fetch_daily(config, None, lambda _n: True, "all",
+                                until - timedelta(days=BASELINE_DAYS - 1), until, active_only=True)
+        except Exception as e:
+            logger.error(f"Fast testing: baseline fetch failed, using static bars: {e}")
+            rows = []
+        tot = {"core": [0.0, 0.0, 0], "led": [0.0, 0.0, 0]}   # spend, revenue, atcs
+        for r in rows:
+            t = tot["led" if _is_led(r.get("ad_name"), r.get("adset_name"), r.get("campaign_name")) else "core"]
+            t[0] += r["spend"]; t[1] += r["revenue"]; t[2] += r["atcs"]
+        for k, (spend, rev, atcs) in tot.items():
+            if atcs < BASELINE_MIN_ATCS or rev <= 0:
+                info[k] = f"static (only {atcs} ATCs in {BASELINE_DAYS}d)"
+                continue
+            raw = rev / atcs / TARGET_ROAS
+            lo, hi = STATIC_BAR[k] * BAR_CLAMP[0], STATIC_BAR[k] * BAR_CLAMP[1]
+            bars[k] = round(min(max(raw, lo), hi), 2)
+            info[k] = (f"${rev / atcs:.2f} revenue per ATC ÷ {TARGET_ROAS:g} = ${raw:.2f}"
+                       + ("" if lo <= raw <= hi else f" (clamped to ${bars[k]:.2f})")
+                       + f"; account avg ${spend / atcs:.2f}/ATC")
+    _bar_cache[config.meta_ad_account_id] = (today, bars, info)
+    _bar, _bar_info = dict(bars), dict(info)
+    logger.info(f"Fast testing bars: {_bar} — {_bar_info}")
+    return _bar
+
+
 def _kill_reason(m: dict, led: bool) -> str | None:
     spend, atcs, cpa, ctr, roas = _metrics(m)
     if m.get("purchases", 0) >= 1 and roas >= PROTECT_ROAS:
         return None
-    g1 = G1_SPEND_LED if led else G1_SPEND
-    g2, c2 = (G2_SPEND_LED, G2_CPA_LED) if led else (G2_SPEND, G2_CPA)
-    g3, c3 = (G3_SPEND_LED, G3_CPA_LED) if led else (G3_SPEND, G3_CPA)
-    cb = CLICKBAIT_CPA_LED if led else CLICKBAIT_CPA
+    g = _gates(led)
+    g1, g2, c2, g3, c3, cb = g["g1"], g["g2"], g["c2"], g["g3"], g["c3"], g["cb"]
     if spend >= g1 and atcs == 0:
         return f"${spend:.0f} spent, 0 ATCs (gate 1: ${g1:.0f})"
     if spend >= g2 and cpa > c2:
@@ -130,7 +194,7 @@ def _recent_good(m: dict | None, led: bool) -> str | None:
     spend, atcs, cpa, ctr, roas = _metrics(m)
     if spend < HOLD_MIN_SPEND:
         return None
-    bar = WIN_CPA_LED if led else WIN_CPA
+    bar = _bar["led" if led else "core"]
     if atcs >= HOLD_MIN_ATCS and cpa <= bar and ctr <= WIN_CTR:
         return f"previous {HOLD_DAYS} days good: ${spend:.0f}, {atcs} ATC at ${cpa:.2f}/ATC"
     if m.get("purchases", 0) >= 1 and roas >= HOLD_ROAS:
@@ -140,7 +204,7 @@ def _recent_good(m: dict | None, led: bool) -> str | None:
 
 def _win_reason(m: dict, led: bool) -> str | None:
     spend, atcs, cpa, ctr, roas = _metrics(m)
-    bar = WIN_CPA_LED if led else WIN_CPA
+    bar = _bar["led" if led else "core"]
     if spend >= WIN_SPEND and atcs >= WIN_ATCS and cpa <= bar and ctr <= WIN_CTR:
         return (f"${spend:.0f} spent, {atcs} ATC at ${cpa:.2f}/ATC (bar ${bar:.0f}), CTR {ctr:.1f}%, "
                 f"{m.get('purchases', 0)} purch, ROAS {roas:.2f}")
@@ -239,6 +303,7 @@ def run_fast_testing(config: Config, dry_run: bool = False) -> list[FastAction]:
         return []
     live = FAST_TESTING_LIVE and not dry_run
     today = _today()
+    refresh_bar(config)
     ads = _fetch_active_testing_ads(config)
     if not ads:
         return []
@@ -351,14 +416,18 @@ def send_fast_testing_report(actions: list[FastAction], config: Config, title: s
         ("winner", "*🌱 Early winner — consider raising the budget*"),
         ("restart", "*🔁 Second chance — restarted for today*"),
     ]
+    def gate_txt(label: str, led: bool) -> str:
+        g = _gates(led)
+        return (f"{label} bar ${g['bar']:.2f}/ATC → kill at ${g['g1']:.0f} & 0 ATC │ ${g['g2']:.0f} & >${g['c2']:.0f}/ATC │ "
+                f"${g['g3']:.0f} & >${g['c3']:.0f}/ATC or CTR>{CLICKBAIT_CTR:g}% & >${g['cb']:.0f}")
     blocks = [
         {"type": "header", "text": {"type": "plain_text", "text": f"{title} — {len(actions)}"}},
         {"type": "context", "elements": [{"type": "mrkdwn", "text": (
-            f"*[{mode}]* TESTING ads & ad sets since launch. Kill: ${G1_SPEND:.0f} & 0 ATC │ ${G2_SPEND:.0f} & >${G2_CPA:.0f}/ATC │ "
-            f"${G3_SPEND:.0f} & >${G3_CPA:.0f}/ATC or CTR>{CLICKBAIT_CTR:g}% (LED ${G1_SPEND_LED:.0f}/${G2_SPEND_LED:.0f}/"
-            f"${G3_SPEND_LED:.0f}, >${G2_CPA_LED:.0f}/>${G3_CPA_LED:.0f}). Purchase at ROAS ≥{PROTECT_ROAS:g} protects; "
-            f"a good previous {HOLD_DAYS} days holds off a strike. "
-            f"Winner: ≥${WIN_SPEND:.0f}, ≥{WIN_ATCS} ATC, ≤${WIN_CPA:.0f}/ATC (LED ${WIN_CPA_LED:.0f}), CTR ≤{WIN_CTR:g}%.")}]},
+            f"*[{mode}]* TESTING ads & ad sets since launch. "
+            f"Bars = account's last {BASELINE_DAYS}d revenue per ATC ÷ {TARGET_ROAS:g} ROAS.\n"
+            f"{gate_txt('MIK/GHK', False)}\n{gate_txt('LED', True)}\n"
+            f"Purchase at ROAS ≥{PROTECT_ROAS:g} protects; a good previous {HOLD_DAYS} days holds off a strike. "
+            f"Winner: ≥${WIN_SPEND:.0f}, ≥{WIN_ATCS} ATC under the bar, CTR ≤{WIN_CTR:g}%.")}]},
     ]
     for kind, heading in groups:
         group = [a for a in actions if a.kind == kind]
