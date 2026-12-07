@@ -52,12 +52,21 @@ LOW_ROAS_SPEND = 175.0
 LOW_ROAS = 1.0
 LOW_SPEND = 10.0
 LOW_SPEND_MIN_ADSET_SPEND = 150.0   # adset must have had real budget to compete for
+# Non-TESTING (scaling) ads use a slower clean-up: Meta rotates idle scaling ads back in, so the
+# 7-day version cut ads that later came back as winners (8 in 90 days). An ad that has been idle
+# for 14 days is treated as dead:  ad >= 14 days old & 14d spend < $5 & ad set 14d spend >= $150.
+SCALE_LOW_SPEND_DAYS = 14
+SCALE_LOW_SPEND = 5.0
+SCALE_LOW_SPEND_MIN_ADSET_SPEND = 150.0
 ALL_LOW_ROAS_ENABLED = False  # OFF LOW ROAS off; OFF LOW SPEND still runs
 ALL_LOW_ROAS_SPEND = 150.0
 ALL_LOW_ROAS = 1.0
 ALL_LOW_ROAS_ATC_MULT = 1.25
 # Faster rules, last 3 complete days, every campaign except TESTING:
 FAST_RULES_ENABLED = True
+# A is off: 90-day replay — of 1,715 scaling ads it would have stopped, 17 came back as winners
+# ($200+ at 1.3+, e.g. two LED-PRO-1 copies, $9.5k at 1.53-1.76); Meta rotates idle ads back in.
+STARVE_ENABLED = False
 STARVE_MIN_AGE_DAYS = 5        # A. ad >= 5 days old & 3d spend < $5 & adset 3d >= $150 -> OFF LOW SPEND
 STARVE_SPEND_3D = 5.0
 STARVE_ADSET_SPEND_3D = 150.0
@@ -155,7 +164,7 @@ def _fast_rule(ad: dict, m3: dict, adset3: dict, now: datetime) -> tuple[str, st
         age_ok = now - datetime.fromisoformat(ad["created_time"]) >= timedelta(days=STARVE_MIN_AGE_DAYS)
     except ValueError:
         age_ok = False
-    if age_ok and s3 < STARVE_SPEND_3D and adset3.get("spend", 0.0) >= STARVE_ADSET_SPEND_3D:
+    if STARVE_ENABLED and age_ok and s3 < STARVE_SPEND_3D and adset3.get("spend", 0.0) >= STARVE_ADSET_SPEND_3D:
         return "LOW SPEND", f"3d spend ${s3:.2f} < ${STARVE_SPEND_3D:.0f} (adset 3d ${adset3.get('spend', 0.0):.0f}), ad >{STARVE_MIN_AGE_DAYS} days old"
     return None
 
@@ -203,10 +212,11 @@ def run_testing_cleanup(config: Config, dry_run: bool = False) -> list[CleanupAc
     # Last 14 complete days (today excluded), every campaign, one query;
     # the 7-day and 3-day rules use their own slices of it.
     yesterday = _today() - timedelta(days=1)
-    fetch_days = SLOW_BLEED_DAYS if SLOW_BLEED_ENABLED else 7
+    fetch_days = max(SLOW_BLEED_DAYS if SLOW_BLEED_ENABLED else 7, SCALE_LOW_SPEND_DAYS)
     rows14 = _fetch_daily(config, None, lambda _n: True, "all", yesterday - timedelta(days=fetch_days - 1), yesterday,
                           active_only=True)
     metrics14 = _aggregate(rows14, "ad_id")
+    adset_metrics14 = _aggregate(rows14, "adset_id")
     rows = [r for r in rows14 if r["date"] >= yesterday - timedelta(days=6)]
     metrics = _aggregate(rows, "ad_id")
     adset_metrics = _aggregate(rows, "adset_id")
@@ -255,6 +265,17 @@ def run_testing_cleanup(config: Config, dry_run: bool = False) -> list[CleanupAc
             continue
         elif LOW_ROAS_ENABLED and ad["group"] == "testing" and spend > LOW_ROAS_SPEND and roas < LOW_ROAS:
             label, why = "LOW ROAS", f"7d spend ${spend:.2f} > ${LOW_ROAS_SPEND:.0f} & ROAS {roas:.2f} < {LOW_ROAS}"
+        elif ad["group"] != "testing":
+            # Scaling / other: idle for 14 days -> dead.
+            try:
+                age_ok = now - datetime.fromisoformat(ad["created_time"]) >= timedelta(days=SCALE_LOW_SPEND_DAYS)
+            except ValueError:
+                age_ok = False
+            adset_spend14 = adset_metrics14.get(ad["adset_id"], {}).get("spend", 0.0)
+            if not age_ok or s14 >= SCALE_LOW_SPEND or adset_spend14 < SCALE_LOW_SPEND_MIN_ADSET_SPEND:
+                continue
+            label, why = "LOW SPEND", (f"{SCALE_LOW_SPEND_DAYS}d spend ${s14:.2f} < ${SCALE_LOW_SPEND:.0f} "
+                                       f"(adset {SCALE_LOW_SPEND_DAYS}d ${adset_spend14:.0f})")
         elif spend < LOW_SPEND:
             adset_spend = adset_metrics.get(ad["adset_id"], {}).get("spend", 0.0)
             if adset_spend < LOW_SPEND_MIN_ADSET_SPEND:
@@ -291,11 +312,13 @@ def send_testing_cleanup_report(actions: list[CleanupAction], dry_run: bool, con
             + (f"All campaigns, ads >{MIN_AD_AGE_DAYS} days old: spend>${ALL_LOW_ROAS_SPEND:.0f} & ROAS<{ALL_LOW_ROAS} "
                f"& cost/ATC >{ALL_LOW_ROAS_ATC_MULT:g}x adset peers → OFF LOW ROAS │ " if ALL_LOW_ROAS_ENABLED else "")
             + 
-            f"{'All' if ALL_LOW_SPEND_ENABLED else 'TESTING + SCALE'} ads >{MIN_AD_AGE_DAYS} days old: spend<${LOW_SPEND:.0f} in an adset that spent ≥${LOW_SPEND_MIN_ADSET_SPEND:.0f} → OFF LOW SPEND. "
+            f"TESTING ads >{MIN_AD_AGE_DAYS} days old: spend<${LOW_SPEND:.0f} in an adset that spent ≥${LOW_SPEND_MIN_ADSET_SPEND:.0f} → OFF LOW SPEND. "
+            f"Scaling ads ≥{SCALE_LOW_SPEND_DAYS} days old: under ${SCALE_LOW_SPEND:.0f} in {SCALE_LOW_SPEND_DAYS} days "
+            f"(adset ≥${SCALE_LOW_SPEND_MIN_ADSET_SPEND:.0f}) → OFF LOW SPEND. "
             + (f" │ Non-TESTING, last 3 days: spend>${NO_ATC_SPEND_3D:.0f} & 0 ATCs → OFF NO ATC; "
                + (f"spend>${LOSER_SPEND_3D:.0f} & ROAS<{LOSER_ROAS_3D} → OFF LOW ROAS; " if LOSER_3D_ENABLED else "")
-               + f"ad ≥{STARVE_MIN_AGE_DAYS}d old & "
-               f"spend<${STARVE_SPEND_3D:.0f} (adset ≥${STARVE_ADSET_SPEND_3D:.0f}) → OFF LOW SPEND" if FAST_RULES_ENABLED else "")
+               + (f"ad ≥{STARVE_MIN_AGE_DAYS}d old & spend<${STARVE_SPEND_3D:.0f} (adset ≥${STARVE_ADSET_SPEND_3D:.0f}) "
+                  f"→ OFF LOW SPEND" if STARVE_ENABLED else "") if FAST_RULES_ENABLED else "")
             + (f" │ TESTING, last 3 days: spend>${T_LOSER_SPEND_3D:.0f} & ROAS<{T_LOSER_ROAS:g} → OFF LOW ROAS; "
                f"spend>${T_ATC_SPEND_3D:.0f} & cost/ATC>${T_ATC_COST:.0f} & ROAS<{T_LOSER_ROAS:g} → OFF HIGH CPATC."
                if TESTING_FAST_RULES_ENABLED else "")
