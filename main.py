@@ -325,13 +325,14 @@ def run_fast_testing(preview: bool = False) -> dict:
 
 def run_fast_testing_bars() -> dict:
     """Today's dynamic bars and the gates they produce (read-only)."""
-    from fast_testing import _bar_info, _gates, refresh_bar
+    import fast_testing as ft
     per_account = []
     for config in _per_account_configs():
-        refresh_bar(config)
+        ft.refresh_bar(config)
+        info = ft._bar_info   # module attribute: refresh_bar rebinds it per account
         per_account.append({"account": config.meta_ad_account_id,
-                            "mik_ghk": {"source": _bar_info.get("core"), **{k: round(v, 2) for k, v in _gates(False).items()}},
-                            "led": {"source": _bar_info.get("led"), **{k: round(v, 2) for k, v in _gates(True).items()}}})
+                            "mik_ghk": {"source": info.get("core"), **{k: round(v, 2) for k, v in ft._gates(False).items()}},
+                            "led": {"source": info.get("led"), **{k: round(v, 2) for k, v in ft._gates(True).items()}}})
     return {"status": "ok", "gate_key": {"bar": "winner line", "g1": "spend for 0-ATC kill", "g2/c2": "spend / cost-ATC kill",
                                          "g3/c3": "spend / cost-ATC kill", "cb": "cost-ATC with CTR>4% kill"},
             "per_account": per_account}
