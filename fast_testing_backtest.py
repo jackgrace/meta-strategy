@@ -2,8 +2,8 @@
 Backtest of the fast testing rules on real history. Read-only.
 
 Replays every TESTING ad set launched in the window day by day against the live
-rule in fast_testing (one checkpoint at 3.4x CPA: ROAS < 0.3 -> off; 3+ purchases at
-ROAS >= 1.3 -> proven), then reports what each ad set
+rules in fast_testing (checkpoint 1 at 3.4x CPA: ROAS < 0.3 -> off, 3+ purchases at
+ROAS >= 1.3 -> proven; checkpoint 2 at 11x CPA: ROAS < 0.8 -> off), then reports what each ad set
 actually did AFTERWARDS (it really kept running, so the "after" numbers are real).
 
 Daily granularity: the live loop acts within the hour, so it stops a little

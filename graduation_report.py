@@ -1,7 +1,7 @@
 """
 Testing graduation report. Daily 1am Slack post, report only — changes nothing.
 
-Lists every active TESTING ad set (launched in the last 14 days) that is PROVEN:
+Lists every active TESTING ad set (launched in the last 21 days) that is PROVEN:
 since launch it has spent >= 3.4x the account's cost per purchase (~$300) with 3+
 purchases at ROAS >= 1.3 (same definition as fast_testing.is_proven, which
 alerts the first time an ad set gets there). For each it names the top-spending

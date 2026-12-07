@@ -350,7 +350,8 @@ def run_fast_testing_bars() -> dict:
                             "led": {"source": info.get("led"), **{k: round(v, 2) for k, v in ft.thresholds(True).items()}}})
     return {"status": "ok", "key": {"cpa": "account cost per purchase, last 14 days",
                                     "check_spend": (f"ad set checkpoint: ROAS under {ft.KILL_ROAS} -> off; "
-                                                    f"{ft.PROVEN_PURCHASES}+ purchases at ROAS {ft.PROVEN_ROAS}+ -> proven")},
+                                                    f"{ft.PROVEN_PURCHASES}+ purchases at ROAS {ft.PROVEN_ROAS}+ -> proven"),
+                                    "late_spend": f"second checkpoint: ROAS under {ft.LATE_KILL_ROAS} -> off"},
             "per_account": per_account}
 
 

@@ -9,11 +9,16 @@ Rules chosen from a 90-day backtest (1,033 testing ads, 135 ad sets, $106k):
     have cut ad sets that went on to earn 1.2-1.5 ROAS.
   * Two things did hold up, both at AD SET level, both on purchases:
 
-ONE CHECKPOINT per ad set, judged since launch (ad sets launched in the last 14 days):
-  at spend >= 3.4x CPA  (about $300 for MIK/GHK, about $400 for LED)
-    ROAS < 0.3            -> OFF, "<name> - OFF LOW ROAS" ("- OFF NO SALES" with 0 purchases)
-    3+ purchases, ROAS >= 1.3 -> PROVEN: Slack alert naming the top ad to move by post ID
-    anything else         -> left running
+TWO CHECKPOINTS per ad set, judged since launch (ad sets launched in the last 21 days):
+  1. spend >= 3.4x CPA  (about $300 for MIK/GHK, about $400 for LED)
+       ROAS < 0.3            -> OFF, "<name> - OFF LOW ROAS" ("- OFF NO SALES" with 0 purchases)
+       3+ purchases, ROAS >= 1.3 -> PROVEN: Slack alert naming the top ad to move by post ID
+       anything else         -> left running
+  2. spend >= 11x CPA   (about $1,000 for MIK/GHK, about $1,300 for LED)
+       ROAS < 0.8            -> OFF, "<name> - OFF LOW ROAS"
+     (for the ad set that gets past $300 and cruises below break-even. $300 cannot tell
+      0.6 from 1.1 — one purchase moves ROAS by ~0.3 — and a 0.8 line at $300-$600 would
+      have cut Ag MIK GHK, which went on to earn 1.46; at $1,000 no good ad set was lost.)
   Kill side, hour-by-hour replay over 28 days: 8 ad sets stopped, the $3.0k they went
   on to spend earned 0.37 ROAS, no good ad set stopped. Proven side, 90 days: such ad
   sets went on to earn ~1.56; keep them running (9 of 21 were switched off within a week).
@@ -46,10 +51,12 @@ logger = logging.getLogger(__name__)
 
 FAST_TESTING_ENABLED = True
 FAST_TESTING_LIVE = True       # False = preview (Slack "would turn off", nothing changes)
-LOOKBACK_DAYS = 14             # ad sets launched in the last 14 days are judged since launch
+LOOKBACK_DAYS = 21             # ad sets launched in the last 21 days are judged since launch
 
 CHECK_SPEND_X = 3.4            # the checkpoint: x CPA (about $300 MIK/GHK, $400 LED)
 KILL_ROAS = 0.3                # under this at the checkpoint -> OFF
+LATE_SPEND_X = 11.0            # second checkpoint: x CPA (about $1,000 MIK/GHK, $1,300 LED)
+LATE_KILL_ROAS = 0.8           # under this at the second checkpoint -> OFF
 PROVEN_PURCHASES = 3
 PROVEN_ROAS = 1.3
 
@@ -136,13 +143,17 @@ def refresh_cpa(config: Config) -> dict[str, float]:
 
 def thresholds(led: bool) -> dict:
     c = _cpa["led" if led else "core"]
-    return {"cpa": c, "check_spend": CHECK_SPEND_X * c}
+    return {"cpa": c, "check_spend": CHECK_SPEND_X * c, "late_spend": LATE_SPEND_X * c}
 
 
 def kill_reason(m: dict, led: bool) -> tuple[str, str] | None:
     """(tag, reason) when an ad set reaches the checkpoint with ROAS under KILL_ROAS."""
-    limit = thresholds(led)["check_spend"]
+    th = thresholds(led)
+    limit, late = th["check_spend"], th["late_spend"]
     spend, purch = m["spend"], m["purchases"]
+    if spend >= late and _roas(m) < LATE_KILL_ROAS and _roas(m) >= KILL_ROAS:
+        return TAG_LOW_ROAS, (f"${spend:.0f} spent since launch, {int(purch)} purch, ROAS {_roas(m):.2f} < {LATE_KILL_ROAS:g} "
+                              f"(second checkpoint ${late:.0f})")
     if spend < limit or _roas(m) >= KILL_ROAS:
         return None
     if purch == 0:
@@ -186,15 +197,26 @@ def _launch_date(created: str) -> date | None:
         return None
 
 
+def _testing_rows(config: Config, since: date, until: date) -> list[dict]:
+    """Daily rows for TESTING campaigns only, filtered at Meta instead of pulling the whole account.
+    Asked in both cases in case the name filter is case-sensitive; duplicates are dropped."""
+    by_key: dict[tuple, dict] = {}
+    for kw in ("Testing", "TESTING"):
+        for r in _fetch_daily(config, kw, _is_testing_campaign, "testing", since, until, active_only=True):
+            by_key[(r["ad_id"], r["date"])] = r
+    if not by_key:      # name filter matched nothing: fall back to the whole account, filtered here
+        return _fetch_daily(config, None, _is_testing_campaign, "testing", since, until, active_only=True)
+    return list(by_key.values())
+
+
 def adset_snapshots(config: Config) -> list[dict]:
-    """Every active testing ad set launched in the last 14 days, with since-launch totals and its top ad."""
+    """Every active testing ad set launched in the last 21 days, with since-launch totals and its top ad."""
     today = _today()
     refresh_cpa(config)
     ads = _fetch_active_testing_ads(config)
     if not ads:
         return []
-    rows = _fetch_daily(config, None, _is_testing_campaign, "testing",
-                        today - timedelta(days=LOOKBACK_DAYS - 1), today, active_only=True)
+    rows = _testing_rows(config, today - timedelta(days=LOOKBACK_DAYS - 1), today)
     totals: dict[str, dict] = defaultdict(_zero)
     by_ad: dict[str, dict[str, dict]] = defaultdict(lambda: defaultdict(lambda: {"spend": 0.0, "name": ""}))
     for r in rows:
@@ -334,6 +356,7 @@ def send_fast_testing_report(actions: list[FastAction], config: Config, title: s
             f"MIK/GHK {_cpa_info.get('core', '')} │ LED {_cpa_info.get('led', '')}\n"
             f"Checkpoint ${core['check_spend']:.0f} (LED ${led['check_spend']:.0f}) = {CHECK_SPEND_X:g}x cost per purchase: "
             f"ROAS<{KILL_ROAS:g} → off │ {PROVEN_PURCHASES}+ purchases & ROAS ≥{PROVEN_ROAS:g} → proven │ otherwise keeps running. "
+            f"Second checkpoint ${core['late_spend']:.0f} (LED ${led['late_spend']:.0f}): ROAS<{LATE_KILL_ROAS:g} → off. "
             f"Remove OFF from the name to bring one back.")}]},
     ]
     for kind, heading in groups:
