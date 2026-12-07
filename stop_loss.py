@@ -92,7 +92,12 @@ SCALE_ADSET_ROAS_THRESHOLD = 1.0
 # TESTING campaigns get the same rule with their own spend bar.
 #   Pause:   ACTIVE + spend > $200 & ROAS < 1.0;  Restart: recovered to 1.10.
 # Midnight restarts paused TESTING adsets too, unless the name has OFF.
-TESTING_ADSET_STOP_ENABLED = True
+# Off: it judges today's ROAS while late purchases are still arriving (median firing ~5:30pm),
+# so live it fires more often, and on better ad sets, than the replay showed — and even in the
+# replay the rest-of-day spend it cut earned 0.75. The fast_testing checkpoints ($300 / ROAS<0.3,
+# $1,000 / ROAS<0.8, since launch) do this job with room for late purchases.
+# Anything it paused before this change comes back at the midnight restart (no OFF in the name).
+TESTING_ADSET_STOP_ENABLED = False
 TESTING_ADSET_STOP_SPEND_THRESHOLD = 200.0
 TESTING_ADSET_STOP_ROAS_THRESHOLD = 1.0
 # TESTING second check: spend > $100 & ROAS < 1.0 & cost/ATC > $17 (0 ATCs
