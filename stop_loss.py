@@ -160,7 +160,10 @@ TESTING_AD_CHEAP_ATC_PROTECT = 6.0
 #   Pause:   ACTIVE + spend > $1000 & ROAS < 1.0
 #   Restart: PAUSED + spend > $1000 & ROAS >= 1.10
 # Flip CBO_ADSET_ENABLED to False to pause the rule without deleting it.
-CBO_ADSET_ENABLED = True
+# Off: hour-by-hour replay (28 days) — at $1,000 / ROAS < 1.0 it fires around 11am on 8% of ad-set-days
+# (purchases report late) and the same ad sets earned 1.33 the next day. Ad sets it paused come back
+# at the midnight restart.
+CBO_ADSET_ENABLED = False
 CBO_ADSET_SPEND_THRESHOLD = 1000.0
 CBO_ADSET_ROAS_THRESHOLD = 1.0
 

@@ -308,6 +308,21 @@ def run_testing_clickbait(preview: bool = False) -> dict:
             "per_account": per_account}
 
 
+def run_post_report(slack: bool = True) -> dict:
+    """Daily: scaling posts that drag across all their copies, and posts worth copying (report only)."""
+    from post_report import POST_REPORT_ENABLED, build_post_report, send_post_report
+    if not POST_REPORT_ENABLED:
+        return {"status": "ok", "mode": "DISABLED", "per_account": []}
+    config = _per_account_configs()[0]     # main account
+    report = build_post_report(config)
+    if slack:
+        send_post_report(report, config)
+    row = lambda r: {"post": r.post_id, "name": r.name, "spend": round(r.spend, 2), "roas": round(r.roas, 2),
+                     "purchases": r.purchases, "copies": r.copies, "active_copies": r.active_copies}
+    return {"status": "ok", "account": config.meta_ad_account_id,
+            "drag": [row(r) for r in report["drag"]], "worth_copying": [row(r) for r in report["copy"]]}
+
+
 def run_fast_testing(preview: bool = False) -> dict:
     """Hourly: fast kill gates + early-winner alerts for TESTING ads. preview=True: no changes, no Slack."""
     from fast_testing import FAST_TESTING_LIVE, run_fast_testing as _run, send_fast_testing_report

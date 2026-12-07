@@ -62,6 +62,8 @@ STARVE_MIN_AGE_DAYS = 5        # A. ad >= 5 days old & 3d spend < $5 & adset 3d 
 STARVE_SPEND_3D = 5.0
 STARVE_ADSET_SPEND_3D = 150.0
 NO_ATC_SPEND_3D = 100.0        # B. 3d spend > $100 & 0 ATCs                        -> OFF NO ATC
+# C is off: 90-day replay — it would have stopped 150 scaling ads that went on to earn 1.30 on $149k.
+LOSER_3D_ENABLED = False
 LOSER_SPEND_3D = 150.0         # C. 3d spend > $150 & 3d ROAS < 0.8                 -> OFF LOW ROAS
 LOSER_ROAS_3D = 0.8
 # TESTING, last 3 complete days (never touches ROAS >= 1.0):
@@ -73,10 +75,16 @@ T_ATC_COST = 15.0
 T_LOSER_SPEND_3D = 200.0       # C. spend > $200 & ROAS < 1.0                  -> OFF LOW ROAS
 T_LOSER_ROAS = 1.0  # and cost/ATC > 1.25x the other ads in its adset (7d)
 # Slow bleeders, last 14 complete days, every campaign except TESTING:
-SLOW_BLEED_ENABLED = True
+# Off: 90-day replay — the 91 ads it would have stopped went on to earn 1.36 ($300 is too little to judge).
+SLOW_BLEED_ENABLED = False
 SLOW_BLEED_DAYS = 14
 SLOW_BLEED_SPEND = 300.0       # 14d spend >= $300 & 14d ROAS < 0.9 -> OFF LOW ROAS
 SLOW_BLEED_ROAS = 0.9
+# Backstop, last 7 complete days, every campaign except TESTING:
+# 7d spend >= $400 & 7d ROAS < 0.5 -> OFF LOW ROAS  (90-day replay: 15 ads stopped, no good ad lost)
+BACKSTOP_ENABLED = True
+BACKSTOP_SPEND_7D = 400.0
+BACKSTOP_ROAS_7D = 0.5
 
 
 @dataclass
@@ -135,7 +143,7 @@ def _fast_rule(ad: dict, m3: dict, adset3: dict, now: datetime) -> tuple[str, st
     if s3 > NO_ATC_SPEND_3D and m3.get("atcs", 0) == 0:
         return "NO ATC", f"3d spend ${s3:.2f} > ${NO_ATC_SPEND_3D:.0f} with 0 ATCs"
     r3 = m3.get("revenue", 0.0) / s3 if s3 else 0.0
-    if s3 > LOSER_SPEND_3D and r3 < LOSER_ROAS_3D:
+    if LOSER_3D_ENABLED and s3 > LOSER_SPEND_3D and r3 < LOSER_ROAS_3D:
         return "LOW ROAS", f"3d spend ${s3:.2f} > ${LOSER_SPEND_3D:.0f} & 3d ROAS {r3:.2f} < {LOSER_ROAS_3D}"
     try:
         age_ok = now - datetime.fromisoformat(ad["created_time"]) >= timedelta(days=STARVE_MIN_AGE_DAYS)
@@ -220,6 +228,10 @@ def run_testing_cleanup(config: Config, dry_run: bool = False) -> list[CleanupAc
         r14 = m14.get("revenue", 0.0) / s14 if s14 else 0.0
         if fast:
             label, why = fast
+        elif BACKSTOP_ENABLED and not _is_testing_campaign(ad["campaign_name"]) \
+                and spend >= BACKSTOP_SPEND_7D and roas < BACKSTOP_ROAS_7D:
+            label, why = "LOW ROAS", (f"7d spend ${spend:.2f} ≥ ${BACKSTOP_SPEND_7D:.0f} & 7d ROAS {roas:.2f} < "
+                                      f"{BACKSTOP_ROAS_7D:g} (backstop)")
         elif SLOW_BLEED_ENABLED and not _is_testing_campaign(ad["campaign_name"]) \
                 and s14 >= SLOW_BLEED_SPEND and r14 < SLOW_BLEED_ROAS:
             label, why = "LOW ROAS", (f"{SLOW_BLEED_DAYS}d spend ${s14:.2f} ≥ ${SLOW_BLEED_SPEND:.0f} "
@@ -271,13 +283,16 @@ def send_testing_cleanup_report(actions: list[CleanupAction], dry_run: bool, con
             + 
             f"{'All' if ALL_LOW_SPEND_ENABLED else 'TESTING + SCALE'} ads >{MIN_AD_AGE_DAYS} days old: spend<${LOW_SPEND:.0f} in an adset that spent ≥${LOW_SPEND_MIN_ADSET_SPEND:.0f} → OFF LOW SPEND. "
             + (f" │ Non-TESTING, last 3 days: spend>${NO_ATC_SPEND_3D:.0f} & 0 ATCs → OFF NO ATC; "
-               f"spend>${LOSER_SPEND_3D:.0f} & ROAS<{LOSER_ROAS_3D} → OFF LOW ROAS; ad ≥{STARVE_MIN_AGE_DAYS}d old & "
+               + (f"spend>${LOSER_SPEND_3D:.0f} & ROAS<{LOSER_ROAS_3D} → OFF LOW ROAS; " if LOSER_3D_ENABLED else "")
+               + f"ad ≥{STARVE_MIN_AGE_DAYS}d old & "
                f"spend<${STARVE_SPEND_3D:.0f} (adset ≥${STARVE_ADSET_SPEND_3D:.0f}) → OFF LOW SPEND" if FAST_RULES_ENABLED else "")
             + (f" │ TESTING, last 3 days: spend>${T_LOSER_SPEND_3D:.0f} & ROAS<{T_LOSER_ROAS:g} → OFF LOW ROAS; "
                f"spend>${T_ATC_SPEND_3D:.0f} & cost/ATC>${T_ATC_COST:.0f} & ROAS<{T_LOSER_ROAS:g} → OFF HIGH CPATC."
                if TESTING_FAST_RULES_ENABLED else "")
             + (f" │ Non-TESTING, last {SLOW_BLEED_DAYS} days: spend≥${SLOW_BLEED_SPEND:.0f} & ROAS<{SLOW_BLEED_ROAS:g} "
                f"→ OFF LOW ROAS." if SLOW_BLEED_ENABLED else "")
+            + (f" │ Non-TESTING backstop, last 7 days: spend≥${BACKSTOP_SPEND_7D:.0f} & ROAS<{BACKSTOP_ROAS_7D:g} "
+               f"→ OFF LOW ROAS." if BACKSTOP_ENABLED else "")
             + (f" │ TESTING, last 7 days, ad >{MIN_AD_AGE_DAYS} days old: spend>${LOW_ROAS_SPEND:.0f} & ROAS<{LOW_ROAS:g} "
                f"→ OFF LOW ROAS." if LOW_ROAS_ENABLED else "")
             + " Remove OFF from the name to bring one back."
