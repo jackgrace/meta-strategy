@@ -165,6 +165,24 @@ class TriggerHandler(BaseHTTPRequestHandler):
             except Exception as e:
                 logger.error(f"Catalog inventory failed: {e}")
                 self._respond(500, {"status": "error", "message": str(e)})
+        elif self.path.startswith("/fast-testing-backtest"):
+            try:
+                from fast_testing_backtest import backtest_csv, run_backtest
+                from main import _per_account_configs
+                q = parse_qs(urlparse(self.path).query)
+                try:
+                    days = int(q.get("days", ["60"])[0])
+                except ValueError:
+                    days = 60
+                config = _per_account_configs()[0]     # main account
+                summary, results = run_backtest(config, days)
+                if q.get("format", [""])[0] == "csv":
+                    self._respond_text(200, backtest_csv(results))
+                else:
+                    self._respond(200, {"status": "ok", "account": config.meta_ad_account_id, **summary})
+            except Exception as e:
+                logger.error(f"Fast testing backtest failed: {e}")
+                self._respond(500, {"status": "error", "message": str(e)})
         elif self.path.startswith("/cbo-export"):
             try:
                 from cbo_export import build_cbo_export
