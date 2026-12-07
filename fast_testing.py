@@ -1,5 +1,5 @@
 """
-Fast testing loop. Every 15 minutes, TESTING campaigns only.
+Fast testing loop. Hourly (server.FAST_TESTING_INTERVAL), TESTING campaigns only.
 
 Judges each ACTIVE testing ad on its numbers SINCE LAUNCH (ads launched in the
 last 7 days), not the calendar day, and acts as soon as an ad shows its hand.

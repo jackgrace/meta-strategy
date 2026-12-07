@@ -309,7 +309,7 @@ def run_testing_clickbait(preview: bool = False) -> dict:
 
 
 def run_fast_testing(preview: bool = False) -> dict:
-    """Every 15 min: fast kill gates + early-winner alerts for TESTING ads. preview=True: no changes, no Slack."""
+    """Hourly: fast kill gates + early-winner alerts for TESTING ads. preview=True: no changes, no Slack."""
     from fast_testing import FAST_TESTING_LIVE, run_fast_testing as _run, send_fast_testing_report
     per_account = []
     for config in _per_account_configs():

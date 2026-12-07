@@ -636,6 +636,10 @@ def _send_stop_loss_failure(error_msg: str):
         pass
 
 
+FAST_TESTING_INTERVAL = 60 * 60   # seconds; drop to 15 * 60 when budgets get big
+_fast_testing_last_run = [0.0]
+
+
 def _run_stop_loss_scheduler():
     """Background thread: runs the stop-loss check every 15 minutes. Forever."""
     time.sleep(30)  # let server come up first
@@ -674,12 +678,15 @@ def _run_stop_loss_scheduler():
         except Exception as e:
             logger.error(f"Testing clickbait failed: {e}")
             _send_stop_loss_failure(f"testing-clickbait: {type(e).__name__}: {e}")
-        try:
-            logger.info("Scheduler: running 15-min fast testing loop")
-            run_fast_testing()
-        except Exception as e:
-            logger.error(f"Fast testing failed: {e}")
-            _send_stop_loss_failure(f"fast-testing: {type(e).__name__}: {e}")
+        # Fast testing runs hourly (every 4th pass of this loop).
+        if time.time() - _fast_testing_last_run[0] >= FAST_TESTING_INTERVAL - 60:
+            _fast_testing_last_run[0] = time.time()
+            try:
+                logger.info("Scheduler: running hourly fast testing loop")
+                run_fast_testing()
+            except Exception as e:
+                logger.error(f"Fast testing failed: {e}")
+                _send_stop_loss_failure(f"fast-testing: {type(e).__name__}: {e}")
         try:
             logger.info("Scheduler: running 15-min ad disaster stop")
             run_disaster_stop()
