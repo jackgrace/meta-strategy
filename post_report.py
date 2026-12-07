@@ -36,6 +36,9 @@ DRAG_SPEND = 2000.0
 DRAG_ROAS = 1.0
 COPY_SPEND = 500.0
 COPY_ROAS = 1.3
+# The "worth copying" list is left out of Slack: those posts are already in scaling.
+# Slack only gets a post when something is dragging. (/post-report still returns both.)
+SHOW_WORTH_COPYING = False
 
 
 @dataclass
@@ -120,7 +123,8 @@ def build_post_report(config: Config) -> dict[str, list[PostRow]]:
 
 
 def send_post_report(report: dict[str, list[PostRow]], config: Config) -> bool:
-    drag, copy = report["drag"], report["copy"]
+    drag = report["drag"]
+    copy = report["copy"] if SHOW_WORTH_COPYING else []
     if not drag and not copy:
         return True
 
@@ -129,11 +133,13 @@ def send_post_report(report: dict[str, list[PostRow]], config: Config) -> bool:
                 f"{r.copies} copies in {r.campaigns} campaigns, {r.active_copies} still on")
 
     blocks = [
-        {"type": "header", "text": {"type": "plain_text", "text": f"📌 Scale posts — {len(drag)} dragging, {len(copy)} worth copying"}},
+        {"type": "header", "text": {"type": "plain_text", "text": f"📌 Scale posts — {len(drag)} dragging"
+                                                    + (f", {len(copy)} worth copying" if SHOW_WORTH_COPYING else "")}},
         {"type": "context", "elements": [{"type": "mrkdwn", "text": (
             f"All copies of each post added together, active scaling campaigns, last {WINDOW_DAYS} days. "
             f"Drag = ${DRAG_SPEND:,.0f}+ at ROAS < {DRAG_ROAS:g} with a copy still running. "
-            f"Worth copying = ${COPY_SPEND:,.0f}+ at ROAS ≥ {COPY_ROAS:g}. Report only.")}]},
+            + (f"Worth copying = ${COPY_SPEND:,.0f}+ at ROAS ≥ {COPY_ROAS:g}. " if SHOW_WORTH_COPYING else "")
+            + "Report only.")}]},
     ]
     if drag:
         blocks.append({"type": "section", "text": {"type": "mrkdwn",
