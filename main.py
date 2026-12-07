@@ -334,9 +334,8 @@ def run_fast_testing_bars() -> dict:
                             "mik_ghk": {"source": info.get("core"), **{k: round(v, 2) for k, v in ft.thresholds(False).items()}},
                             "led": {"source": info.get("led"), **{k: round(v, 2) for k, v in ft.thresholds(True).items()}}})
     return {"status": "ok", "key": {"cpa": "account cost per purchase, last 14 days",
-                                    "t1_spend": "ad set turned off here with 0 purchases",
-                                    "t2_spend": f"ad set turned off here with ROAS under {ft.T2_ROAS}",
-                                    "proven_spend": f"proven here with {ft.PROVEN_PURCHASES}+ purchases at ROAS {ft.PROVEN_ROAS}+"},
+                                    "check_spend": (f"ad set checkpoint: ROAS under {ft.KILL_ROAS} -> off; "
+                                                    f"{ft.PROVEN_PURCHASES}+ purchases at ROAS {ft.PROVEN_ROAS}+ -> proven")},
             "per_account": per_account}
 
 

@@ -2,7 +2,7 @@
 Testing graduation report. Daily 1am Slack post, report only — changes nothing.
 
 Lists every active TESTING ad set (launched in the last 14 days) that is PROVEN:
-since launch it has spent >= 3.5x the account's cost per purchase with 3+
+since launch it has spent >= 3.4x the account's cost per purchase (~$300) with 3+
 purchases at ROAS >= 1.3 (same definition as fast_testing.is_proven, which
 alerts the first time an ad set gets there). For each it names the top-spending
 ad — the one to move by post ID.
@@ -61,8 +61,8 @@ def send_graduation_report(rows: list[GradRow], config: Config) -> bool:
     blocks = [
         {"type": "header", "text": {"type": "plain_text", "text": f"🎓 Testing graduation — {len(rows)} proven"}},
         {"type": "context", "elements": [{"type": "mrkdwn", "text": (
-            f"Since launch: {ft.PROVEN_PURCHASES}+ purchases at ROAS ≥{ft.PROVEN_ROAS:g} on ${core['proven_spend']:.0f}+ "
-            f"(LED ${led['proven_spend']:.0f}+) = {ft.PROVEN_SPEND_X:g}x the account's cost per purchase. "
+            f"Since launch: {ft.PROVEN_PURCHASES}+ purchases at ROAS ≥{ft.PROVEN_ROAS:g} on ${core['check_spend']:.0f}+ "
+            f"(LED ${led['check_spend']:.0f}+) = {ft.CHECK_SPEND_X:g}x the account's cost per purchase. "
             f"Move the top ad by post ID and keep the ad set running. Report only.")}]},
         {"type": "section", "text": {"type": "mrkdwn", "text": "\n".join(lines)}},
     ]

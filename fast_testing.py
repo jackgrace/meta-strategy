@@ -9,21 +9,20 @@ Rules chosen from a 90-day backtest (1,033 testing ads, 135 ad sets, $106k):
     have cut ad sets that went on to earn 1.2-1.5 ROAS.
   * Two things did hold up, both at AD SET level, both on purchases:
 
-KILL (ad set, judged since launch, ad sets launched in the last 14 days):
-  T1  spend >= 2.5x CPA with 0 purchases          -> OFF, "<name> - OFF NO SALES"
-  T2  spend >= 4.5x CPA with ROAS < 0.3           -> OFF, "<name> - OFF LOW ROAS"
-  (hour-by-hour replay, 28 days: 10 ad sets stopped, the $3.5k they went on to
-   spend earned 0.38 ROAS, no good ad set stopped)
+ONE CHECKPOINT per ad set, judged since launch (ad sets launched in the last 14 days):
+  at spend >= 3.4x CPA  (about $300 for MIK/GHK, about $400 for LED)
+    ROAS < 0.3            -> OFF, "<name> - OFF LOW ROAS" ("- OFF NO SALES" with 0 purchases)
+    3+ purchases, ROAS >= 1.3 -> PROVEN: Slack alert naming the top ad to move by post ID
+    anything else         -> left running
+  Kill side, hour-by-hour replay over 28 days: 8 ad sets stopped, the $3.0k they went
+  on to spend earned 0.37 ROAS, no good ad set stopped. Proven side, 90 days: such ad
+  sets went on to earn ~1.56; keep them running (9 of 21 were switched off within a week).
 
-PROVEN (Slack alert, nothing changed):
-  spend >= 3.5x CPA with 3+ purchases and ROAS >= 1.3
-  (ad sets like this went on to earn ~1.56 on their later spend; the alert names
-   the top-spending ad to move by post ID. Keep the ad set running — 9 of the 21
-   in the backtest were switched off within a week of proving themselves.)
+NO ad-level rules: replayed over 90 days, every ad-level kill (cart cost, 0 purchases,
+low ROAS over 3/7/14 days) stopped ads that went on to earn the testing average or better.
 
-CPA = the account's cost per purchase over the last 14 complete days, all
-active campaigns, LED and MIK/GHK separately (refresh_cpa). At ~$79 / $115 the
-tiers land at about $200 / $355 (LED $290 / $520) and proven at $275 (LED $400).
+CPA = the account's cost per purchase over the last 14 complete days, all active
+campaigns, LED and MIK/GHK separately (refresh_cpa), so the checkpoint moves with it.
 
 Skips ad sets with OFF or RUN in the name.
 FAST_TESTING_LIVE = False -> preview: Slack shows "would turn off", nothing changes.
@@ -49,10 +48,8 @@ FAST_TESTING_ENABLED = True
 FAST_TESTING_LIVE = True       # False = preview (Slack "would turn off", nothing changes)
 LOOKBACK_DAYS = 14             # ad sets launched in the last 14 days are judged since launch
 
-T1_SPEND_X = 2.5               # x CPA with 0 purchases
-T2_SPEND_X = 4.5               # x CPA ...
-T2_ROAS = 0.3                  # ... with ROAS under this
-PROVEN_SPEND_X = 3.5
+CHECK_SPEND_X = 3.4            # the checkpoint: x CPA (about $300 MIK/GHK, $400 LED)
+KILL_ROAS = 0.3                # under this at the checkpoint -> OFF
 PROVEN_PURCHASES = 3
 PROVEN_ROAS = 1.3
 
@@ -139,23 +136,23 @@ def refresh_cpa(config: Config) -> dict[str, float]:
 
 def thresholds(led: bool) -> dict:
     c = _cpa["led" if led else "core"]
-    return {"cpa": c, "t1_spend": T1_SPEND_X * c, "t2_spend": T2_SPEND_X * c, "proven_spend": PROVEN_SPEND_X * c}
+    return {"cpa": c, "check_spend": CHECK_SPEND_X * c}
 
 
 def kill_reason(m: dict, led: bool) -> tuple[str, str] | None:
-    """(tag, reason) when an ad set's since-launch numbers fail a tier."""
-    th = thresholds(led)
+    """(tag, reason) when an ad set reaches the checkpoint with ROAS under KILL_ROAS."""
+    limit = thresholds(led)["check_spend"]
     spend, purch = m["spend"], m["purchases"]
-    if spend >= th["t1_spend"] and purch == 0:
-        return TAG_NO_SALES, f"${spend:.0f} spent since launch, 0 purchases (limit ${th['t1_spend']:.0f} = {T1_SPEND_X:g}x CPA)"
-    if spend >= th["t2_spend"] and _roas(m) < T2_ROAS:
-        return TAG_LOW_ROAS, (f"${spend:.0f} spent since launch, {int(purch)} purch, ROAS {_roas(m):.2f} < {T2_ROAS:g} "
-                              f"(limit ${th['t2_spend']:.0f} = {T2_SPEND_X:g}x CPA)")
-    return None
+    if spend < limit or _roas(m) >= KILL_ROAS:
+        return None
+    if purch == 0:
+        return TAG_NO_SALES, f"${spend:.0f} spent since launch, 0 purchases (checkpoint ${limit:.0f})"
+    return TAG_LOW_ROAS, (f"${spend:.0f} spent since launch, {int(purch)} purch, ROAS {_roas(m):.2f} < {KILL_ROAS:g} "
+                          f"(checkpoint ${limit:.0f})")
 
 
 def is_proven(m: dict, led: bool) -> bool:
-    return (m["spend"] >= thresholds(led)["proven_spend"] and m["purchases"] >= PROVEN_PURCHASES
+    return (m["spend"] >= thresholds(led)["check_spend"] and m["purchases"] >= PROVEN_PURCHASES
             and _roas(m) >= PROVEN_ROAS)
 
 
@@ -335,10 +332,9 @@ def send_fast_testing_report(actions: list[FastAction], config: Config, title: s
         {"type": "context", "elements": [{"type": "mrkdwn", "text": (
             f"*[{mode}]* TESTING ad sets, since launch. Cost per purchase (last {BASELINE_DAYS}d): "
             f"MIK/GHK {_cpa_info.get('core', '')} │ LED {_cpa_info.get('led', '')}\n"
-            f"Off: 0 purchases at ${core['t1_spend']:.0f} (LED ${led['t1_spend']:.0f}) │ ROAS<{T2_ROAS:g} at "
-            f"${core['t2_spend']:.0f} (LED ${led['t2_spend']:.0f}). "
-            f"Proven: {PROVEN_PURCHASES}+ purchases & ROAS ≥{PROVEN_ROAS:g} at ${core['proven_spend']:.0f} "
-            f"(LED ${led['proven_spend']:.0f}). Remove OFF from the name to bring one back.")}]},
+            f"Checkpoint ${core['check_spend']:.0f} (LED ${led['check_spend']:.0f}) = {CHECK_SPEND_X:g}x cost per purchase: "
+            f"ROAS<{KILL_ROAS:g} → off │ {PROVEN_PURCHASES}+ purchases & ROAS ≥{PROVEN_ROAS:g} → proven │ otherwise keeps running. "
+            f"Remove OFF from the name to bring one back.")}]},
     ]
     for kind, heading in groups:
         group = [a for a in actions if a.kind == kind]
