@@ -45,6 +45,8 @@ from main import (
     run_catalog_off,
     run_testing_clickbait,
     run_graduation_report,
+    run_fast_testing,
+    run_fast_testing_midnight,
 )
 
 logger = logging.getLogger(__name__)
@@ -97,6 +99,12 @@ class TriggerHandler(BaseHTTPRequestHandler):
                 self._respond(200, run_graduation_report())
             except Exception as e:
                 logger.error(f"Graduation report failed: {e}")
+                self._respond(500, {"status": "error", "message": str(e)})
+        elif self.path == "/fast-testing-preview":
+            try:
+                self._respond(200, run_fast_testing(preview=True))
+            except Exception as e:
+                logger.error(f"Fast testing preview failed: {e}")
                 self._respond(500, {"status": "error", "message": str(e)})
         elif self.path == "/testing-clickbait-preview":
             try:
@@ -667,6 +675,12 @@ def _run_stop_loss_scheduler():
             logger.error(f"Testing clickbait failed: {e}")
             _send_stop_loss_failure(f"testing-clickbait: {type(e).__name__}: {e}")
         try:
+            logger.info("Scheduler: running 15-min fast testing loop")
+            run_fast_testing()
+        except Exception as e:
+            logger.error(f"Fast testing failed: {e}")
+            _send_stop_loss_failure(f"fast-testing: {type(e).__name__}: {e}")
+        try:
             logger.info("Scheduler: running 15-min ad disaster stop")
             run_disaster_stop()
         except Exception as e:
@@ -740,6 +754,14 @@ def _run_midnight_restart_scheduler():
         except Exception as e:
             logger.error(f"Testing clean-up failed: {e}")
             _send_stop_loss_failure(f"testing-cleanup: {type(e).__name__}: {e}")
+
+        # After the clean-up, so the nightly rules only see ads that were live.
+        try:
+            logger.info("Scheduler: running 12:05am AEST fast-testing 2nd chances")
+            run_fast_testing_midnight()
+        except Exception as e:
+            logger.error(f"Fast testing midnight failed: {e}")
+            _send_stop_loss_failure(f"fast-testing-midnight: {type(e).__name__}: {e}")
 
         try:
             logger.info("Scheduler: running 12:05am AEST disaster-stop restarts")

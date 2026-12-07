@@ -308,6 +308,32 @@ def run_testing_clickbait(preview: bool = False) -> dict:
             "per_account": per_account}
 
 
+def run_fast_testing(preview: bool = False) -> dict:
+    """Every 15 min: fast kill gates + early-winner alerts for TESTING ads. preview=True: no changes, no Slack."""
+    from fast_testing import FAST_TESTING_LIVE, run_fast_testing as _run, send_fast_testing_report
+    per_account = []
+    for config in _per_account_configs():
+        actions = _run(config, dry_run=preview or _dry_run())
+        if not preview:
+            send_fast_testing_report(actions, config)
+        per_account.append({"account": config.meta_ad_account_id,
+                            "ads": [{"ad": a.ad_name, "adset": a.adset_name, "kind": a.kind, "action": a.action,
+                                     "reason": a.reason} for a in actions]})
+    mode = "PREVIEW (nothing changed)" if preview or not FAST_TESTING_LIVE else "LIVE"
+    return {"status": "ok", "mode": mode, "per_account": per_account}
+
+
+def run_fast_testing_midnight() -> dict:
+    """12:05am: restart yesterday's FAST PAUSE ads as 2ND CHANCE."""
+    from fast_testing import run_fast_testing_midnight as _run, send_fast_testing_report
+    per_account = []
+    for config in _per_account_configs():
+        actions = _run(config, dry_run=_dry_run())
+        send_fast_testing_report(actions, config, title="⚡ Fast testing — 2nd chances")
+        per_account.append({"account": config.meta_ad_account_id, "restarted": len(actions)})
+    return {"status": "ok", "per_account": per_account}
+
+
 def run_graduation_report(slack: bool = True) -> dict:
     """Daily: testing ads ready to move into a CBO (report only)."""
     from graduation_report import GRADUATION_REPORT_ENABLED, build_graduation, send_graduation_report
