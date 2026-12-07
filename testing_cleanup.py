@@ -85,6 +85,12 @@ SLOW_BLEED_ROAS = 0.9
 BACKSTOP_ENABLED = True
 BACKSTOP_SPEND_7D = 400.0
 BACKSTOP_ROAS_7D = 0.5
+# Second tier: 7d spend >= $1,000 & 7d ROAS < 1.0 -> OFF LOW ROAS
+# (90-day replay: 19 ads stopped, their later $31k earned 0.99, no strong ad lost;
+#  the same 1.0 line at $400 would have stopped 53 ads including LED-PRO-3)
+BACKSTOP2_ENABLED = True
+BACKSTOP2_SPEND_7D = 1000.0
+BACKSTOP2_ROAS_7D = 1.0
 
 
 @dataclass
@@ -232,6 +238,10 @@ def run_testing_cleanup(config: Config, dry_run: bool = False) -> list[CleanupAc
                 and spend >= BACKSTOP_SPEND_7D and roas < BACKSTOP_ROAS_7D:
             label, why = "LOW ROAS", (f"7d spend ${spend:.2f} ≥ ${BACKSTOP_SPEND_7D:.0f} & 7d ROAS {roas:.2f} < "
                                       f"{BACKSTOP_ROAS_7D:g} (backstop)")
+        elif BACKSTOP2_ENABLED and not _is_testing_campaign(ad["campaign_name"]) \
+                and spend >= BACKSTOP2_SPEND_7D and roas < BACKSTOP2_ROAS_7D:
+            label, why = "LOW ROAS", (f"7d spend ${spend:.2f} ≥ ${BACKSTOP2_SPEND_7D:,.0f} & 7d ROAS {roas:.2f} < "
+                                      f"{BACKSTOP2_ROAS_7D:g} (backstop)")
         elif SLOW_BLEED_ENABLED and not _is_testing_campaign(ad["campaign_name"]) \
                 and s14 >= SLOW_BLEED_SPEND and r14 < SLOW_BLEED_ROAS:
             label, why = "LOW ROAS", (f"{SLOW_BLEED_DAYS}d spend ${s14:.2f} ≥ ${SLOW_BLEED_SPEND:.0f} "
@@ -293,6 +303,8 @@ def send_testing_cleanup_report(actions: list[CleanupAction], dry_run: bool, con
                f"→ OFF LOW ROAS." if SLOW_BLEED_ENABLED else "")
             + (f" │ Non-TESTING backstop, last 7 days: spend≥${BACKSTOP_SPEND_7D:.0f} & ROAS<{BACKSTOP_ROAS_7D:g} "
                f"→ OFF LOW ROAS." if BACKSTOP_ENABLED else "")
+            + (f" Or spend≥${BACKSTOP2_SPEND_7D:,.0f} & ROAS<{BACKSTOP2_ROAS_7D:g} → OFF LOW ROAS."
+               if BACKSTOP2_ENABLED else "")
             + (f" │ TESTING, last 7 days, ad >{MIN_AD_AGE_DAYS} days old: spend>${LOW_ROAS_SPEND:.0f} & ROAS<{LOW_ROAS:g} "
                f"→ OFF LOW ROAS." if LOW_ROAS_ENABLED else "")
             + " Remove OFF from the name to bring one back."
