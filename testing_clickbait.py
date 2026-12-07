@@ -19,7 +19,8 @@ from testing_ad_rules import _aggregate, _fetch_daily, _names, _today
 
 logger = logging.getLogger(__name__)
 
-TESTING_CLICKBAIT_ENABLED = True
+# off: 90-day replay — ads it stops went on to earn 1.13 (testing average); cart cost does not predict ROAS.
+TESTING_CLICKBAIT_ENABLED = False
 CLICKBAIT_SPEND = 40.0
 CLICKBAIT_COST_PER_ATC = 40.0
 

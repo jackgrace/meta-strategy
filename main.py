@@ -324,33 +324,35 @@ def run_fast_testing(preview: bool = False) -> dict:
 
 
 def run_fast_testing_bars() -> dict:
-    """Today's dynamic bars and the gates they produce (read-only)."""
+    """Today's cost per purchase and the testing thresholds it produces (read-only)."""
     import fast_testing as ft
     per_account = []
     for config in _per_account_configs():
-        ft.refresh_bar(config)
-        info = ft._bar_info   # module attribute: refresh_bar rebinds it per account
+        ft.refresh_cpa(config)
+        info = ft._cpa_info   # module attribute: refresh_cpa rebinds it per account
         per_account.append({"account": config.meta_ad_account_id,
-                            "mik_ghk": {"source": info.get("core"), **{k: round(v, 2) for k, v in ft._gates(False).items()}},
-                            "led": {"source": info.get("led"), **{k: round(v, 2) for k, v in ft._gates(True).items()}}})
-    return {"status": "ok", "gate_key": {"bar": "winner line", "g1": "spend for 0-ATC kill", "g2/c2": "spend / cost-ATC kill",
-                                         "g3/c3": "spend / cost-ATC kill", "cb": "cost-ATC with CTR>4% kill"},
+                            "mik_ghk": {"source": info.get("core"), **{k: round(v, 2) for k, v in ft.thresholds(False).items()}},
+                            "led": {"source": info.get("led"), **{k: round(v, 2) for k, v in ft.thresholds(True).items()}}})
+    return {"status": "ok", "key": {"cpa": "account cost per purchase, last 14 days",
+                                    "t1_spend": "ad set turned off here with 0 purchases",
+                                    "t2_spend": f"ad set turned off here with ROAS under {ft.T2_ROAS}",
+                                    "proven_spend": f"proven here with {ft.PROVEN_PURCHASES}+ purchases at ROAS {ft.PROVEN_ROAS}+"},
             "per_account": per_account}
 
 
 def run_fast_testing_midnight() -> dict:
-    """12:05am: restart yesterday's FAST PAUSE ads as 2ND CHANCE."""
+    """12:05am: restart anything still tagged FAST PAUSE from the earlier strike system."""
     from fast_testing import run_fast_testing_midnight as _run, send_fast_testing_report
     per_account = []
     for config in _per_account_configs():
         actions = _run(config, dry_run=_dry_run())
-        send_fast_testing_report(actions, config, title="⚡ Fast testing — 2nd chances")
+        send_fast_testing_report(actions, config, title="⚡ Fast testing — midnight")
         per_account.append({"account": config.meta_ad_account_id, "restarted": len(actions)})
     return {"status": "ok", "per_account": per_account}
 
 
 def run_graduation_report(slack: bool = True) -> dict:
-    """Daily: testing ads ready to move into a CBO (report only)."""
+    """Daily: proven testing ad sets and the ad to move (report only)."""
     from graduation_report import GRADUATION_REPORT_ENABLED, build_graduation, send_graduation_report
     if not GRADUATION_REPORT_ENABLED:
         return {"status": "ok", "mode": "DISABLED", "per_account": []}
@@ -360,11 +362,9 @@ def run_graduation_report(slack: bool = True) -> dict:
         if slack:
             send_graduation_report(rows, config)
         per_account.append({"account": config.meta_ad_account_id,
-                            "ads": [{"ad": r.ad_name, "adset": r.adset_name, "ready": r.ready, "spend": round(r.spend, 2),
-                                     "share": round(r.share, 2), "atcs": r.atcs,
-                                     "cost_per_atc": round(r.cost_per_atc, 2) if r.atcs else None,
-                                     "ctr": round(r.ctr, 2), "roas": round(r.roas, 2),
-                                     "why_not": r.why_not} for r in rows]})
+                            "proven": [{"adset": r.adset_name, "top_ad": r.ad_name, "share": round(r.share, 2),
+                                        "spend": round(r.spend, 2), "purchases": r.purchases,
+                                        "roas": round(r.roas, 2), "days_live": r.days_live} for r in rows]})
     return {"status": "ok", "per_account": per_account}
 
 

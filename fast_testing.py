@@ -1,40 +1,36 @@
 """
 Fast testing loop. Hourly (server.FAST_TESTING_INTERVAL), TESTING campaigns only.
 
-Judges each ACTIVE testing AD and AD SET on its numbers SINCE LAUNCH (launched
-in the last 7 days), not the calendar day, and acts as soon as it shows its hand.
-Ad set level catches spend spread thin across several ads (e.g. $100 over 5 ads
-for 4 ATCs, where no single ad reaches a gate).
-Purchases report late, so they are only used to PROTECT, never to kill.
+Rules chosen from a 90-day backtest (1,033 testing ads, 135 ad sets, $106k):
+  * Nothing measured before ~$200 of AD SET spend predicts later ROAS — not cost
+    per add-to-cart, CTR, CPC, checkouts or early ROAS — and nothing at AD level
+    does at any spend (the copies in an ad set are the same creative; which one
+    Meta picks is noise). Every cart-cost / early-ROAS kill rule tested would
+    have cut ad sets that went on to earn 1.2-1.5 ROAS.
+  * Two things did hold up, both at AD SET level, both on purchases:
 
-BAR = the account's average cost per add-to-cart over the last 14 days,
-recalculated daily, LED and MIK/GHK separately (see refresh_bar).
-At a $7 bar ($11 LED) the gates come out at the old static numbers.
+KILL (ad set, judged since launch, ad sets launched in the last 14 days):
+  T1  spend >= 2.5x CPA with 0 purchases          -> OFF, "<name> - OFF NO SALES"
+  T2  spend >= 4.5x CPA with ROAS < 0.3           -> OFF, "<name> - OFF LOW ROAS"
+  (hour-by-hour replay, 28 days: 10 ad sets stopped, the $3.5k they went on to
+   spend earned 0.38 ROAS, no good ad set stopped)
 
-KILL GATES — same for ads and ad sets:
-  1. spend >= 4x bar and 0 add-to-carts                    ($28 at a $7 bar)
-  2. spend >= 8.5x bar and cost/ATC > 2.1x bar              ($60, >$15)
-  3. spend >= 14x bar and cost/ATC > 1.4x bar,              ($98, >$10)
-     or CTR > 4% with cost/ATC > the bar   (cheap curiosity clicks)
-  Protected: a purchase with ROAS >= 1.0.
-  Held (whole picture): a failure is ignored when the previous 3 complete days
-  were good — spend >= $30 and either >= 3 ATCs at or under the bar with
-  CTR <= 4%, or a purchase at ROAS >= 1.3.
+PROVEN (Slack alert, nothing changed):
+  spend >= 3.5x CPA with 3+ purchases and ROAS >= 1.3
+  (ad sets like this went on to earn ~1.56 on their later spend; the alert names
+   the top-spending ad to move by post ID. Keep the ad set running — 9 of the 21
+   in the backtest were switched off within a week of proving themselves.)
 
-STRIKES:
-  1st fail -> paused, renamed "<name> - FAST PAUSE".
-  12:05am  -> restarted, renamed "<name> - 2ND CHANCE"; from then on judged on
-              TODAY's numbers (plus the 3-day hold above).
-  2nd fail -> paused, renamed "<name> - OFF FAST" (OFF = never restarted).
+CPA = the account's cost per purchase over the last 14 complete days, all
+active campaigns, LED and MIK/GHK separately (refresh_cpa). At ~$79 / $115 the
+tiers land at about $200 / $355 (LED $290 / $520) and proven at $275 (LED $400).
 
-EARLY WINNER alert (Slack only, nothing changed): ad with spend >= $50,
-  >= 5 ATCs, cost/ATC <= the bar, CTR <= 4%, not already named WINNER.
-
-Skips ads / adsets with OFF or RUN in the name.
-FAST_TESTING_LIVE = False -> preview: Slack shows "would pause", nothing changes.
+Skips ad sets with OFF or RUN in the name.
+FAST_TESTING_LIVE = False -> preview: Slack shows "would turn off", nothing changes.
 """
 
 import logging
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
@@ -45,174 +41,129 @@ from meta_api import API_BASE
 from midnight_restart import AEST, _http_get_json
 from scale_retire import _rename
 from stop_loss import _is_testing_campaign, _update_ad_status
-from testing_ad_rules import _aggregate, _fetch_daily, _today
+from testing_ad_rules import _fetch_daily, _today
 
 logger = logging.getLogger(__name__)
 
 FAST_TESTING_ENABLED = True
-FAST_TESTING_LIVE = True       # False = preview (Slack "would pause", nothing changes)
-ADSET_GATES_ENABLED = True
-LOOKBACK_DAYS = 7              # only ads / ad sets launched in the last 7 days are judged since launch
+FAST_TESTING_LIVE = True       # False = preview (Slack "would turn off", nothing changes)
+LOOKBACK_DAYS = 14             # ad sets launched in the last 14 days are judged since launch
 
-# ---- Dynamic bar ----------------------------------------------------------
-# The "bar" is the ACCOUNT AVERAGE cost per add-to-cart over the last 14
-# complete days (all active campaigns), split LED vs everything else
-# (MIK / GHK / PDRN):   bar = spend / add-to-carts
-# Below the bar = potential winner; well above it = strike (gates below).
-# The account's ROAS for the same window is shown alongside, so you can see
-# when the average itself is loose (whole account having a bad fortnight).
-# Falls back to the static bars below with too little data, and is clamped to
-# 0.6x-1.5x of them so a tracking glitch can't produce silly gates.
-DYNAMIC_BAR_ENABLED = True
-BASELINE_DAYS = 14             # complete days, ending yesterday
-BASELINE_MIN_ATCS = 150
-STATIC_BAR = {"core": 7.0, "led": 11.0}
-BAR_CLAMP = (0.6, 1.5)
+T1_SPEND_X = 2.5               # x CPA with 0 purchases
+T2_SPEND_X = 4.5               # x CPA ...
+T2_ROAS = 0.3                  # ... with ROAS under this
+PROVEN_SPEND_X = 3.5
+PROVEN_PURCHASES = 3
+PROVEN_ROAS = 1.3
 
-# Every gate is a multiple of the bar (at bar $7 these are $28 / $60 & $15 / $98 & $10):
-G1_SPEND_X = 4.0               # spend >= 4x bar with 0 ATCs (should have ~4 by now)
-G2_SPEND_X, G2_CPA_X = 8.5, 2.1
-G3_SPEND_X, G3_CPA_X = 14.0, 1.4
-CLICKBAIT_CTR = 4.0
-CLICKBAIT_CPA_X = 1.0
-PROTECT_ROAS = 1.0             # >= 1 purchase and ROAS >= this -> never killed here
-TODAY_PROTECT_ROAS = 1.10      # ...or a purchase today at ROAS >= this
+# Dynamic CPA (cost per purchase), recalculated daily from the account.
+DYNAMIC_CPA_ENABLED = True
+BASELINE_DAYS = 14
+BASELINE_MIN_PURCHASES = 40
+STATIC_CPA = {"core": 79.0, "led": 115.0}
+CPA_CLAMP = (0.6, 1.5)         # of the static value, so a tracking glitch can't move the tiers far
 
-HOLD_DAYS = 3                  # previous complete days checked before striking
-HOLD_MIN_SPEND = 30.0
-HOLD_MIN_ATCS = 3
-HOLD_ROAS = 1.3
+TAG_NO_SALES = " - OFF NO SALES"
+TAG_LOW_ROAS = " - OFF LOW ROAS"
+TAG_PAUSE = " - FAST PAUSE"    # left over from the earlier strike system; cleared at midnight
 
-WIN_SPEND = 50.0
-WIN_ATCS = 5
-# winner bar = the bar itself
-WIN_CTR = 4.0
+FIELDS = ("spend", "revenue", "purchases", "atcs", "clicks", "impressions")
 
-TAG_PAUSE = " - FAST PAUSE"
-TAG_SECOND = " - 2ND CHANCE"
-TAG_OFF = " - OFF FAST"
-
-_notified: dict[tuple[str, str], date] = {}   # (id, kind) -> day already posted (in memory)
-_bar: dict[str, float] = dict(STATIC_BAR)      # current bars, set per account per run
-_bar_info: dict[str, str] = {}
-_bar_cache: dict[str, tuple[date, dict, dict]] = {}   # account -> (day, bars, info)
+_notified: dict[tuple[str, str], date] = {}
+_cpa: dict[str, float] = dict(STATIC_CPA)
+_cpa_info: dict[str, str] = {}
+_cpa_cache: dict[str, tuple[date, dict, dict]] = {}
 
 
 @dataclass
 class FastAction:
     obj_id: str
-    ad_name: str      # ad name, or the ad set name for ad set actions
+    ad_name: str      # the ad set name (kept as ad_name for the callers)
     adset_name: str
-    kind: str         # strike | off | winner | restart
-    action: str       # paused | would_pause | alert | restarted | failed | ...
+    kind: str         # off | proven | restart
+    action: str       # turned_off | would_turn_off | alert | restarted | failed | ...
     reason: str
-    level: str = "ad"   # ad | adset
+    level: str = "adset"
 
 
 def _is_led(*names: str) -> bool:
     return any("LED" in (n or "").upper() for n in names)
 
 
-def _tagged(name: str, tag: str) -> bool:
-    return tag.strip(" -") in name
+def _zero() -> dict:
+    return {f: 0.0 for f in FIELDS}
 
 
-def _metrics(m: dict) -> tuple[float, int, float, float, float]:
-    spend, atcs = m.get("spend", 0.0), m.get("atcs", 0)
-    cpa = spend / atcs if atcs else float("inf")
-    ctr = m.get("clicks", 0) / m["impressions"] * 100 if m.get("impressions") else 0.0
-    roas = m.get("revenue", 0.0) / spend if spend else 0.0
-    return spend, atcs, cpa, ctr, roas
+def _roas(m: dict) -> float:
+    return m["revenue"] / m["spend"] if m["spend"] else 0.0
 
 
-def _gates(led: bool) -> dict:
-    b = _bar["led" if led else "core"]
-    return {"bar": b, "g1": G1_SPEND_X * b, "g2": G2_SPEND_X * b, "c2": G2_CPA_X * b,
-            "g3": G3_SPEND_X * b, "c3": G3_CPA_X * b, "cb": CLICKBAIT_CPA_X * b}
-
-
-def refresh_bar(config: Config) -> dict[str, float]:
-    """Set _bar for this account from the last 14 days (cached for the day)."""
-    global _bar, _bar_info
+def refresh_cpa(config: Config) -> dict[str, float]:
+    """Account cost per purchase, last 14 complete days, LED vs the rest (cached for the day)."""
+    global _cpa, _cpa_info
     today = _today()
-    cached = _bar_cache.get(config.meta_ad_account_id)
+    cached = _cpa_cache.get(config.meta_ad_account_id)
     if cached and cached[0] == today:
-        _bar, _bar_info = dict(cached[1]), dict(cached[2])
-        return _bar
-    bars, info = dict(STATIC_BAR), {k: "static" for k in STATIC_BAR}
-    if DYNAMIC_BAR_ENABLED:
+        _cpa, _cpa_info = dict(cached[1]), dict(cached[2])
+        return _cpa
+    cpa = dict(STATIC_CPA)
+    info = {k: f"static ${v:.0f}" for k, v in STATIC_CPA.items()}
+    if DYNAMIC_CPA_ENABLED:
         until = today - timedelta(days=1)
         try:
             rows = _fetch_daily(config, None, lambda _n: True, "all",
                                 until - timedelta(days=BASELINE_DAYS - 1), until, active_only=True)
         except Exception as e:
-            logger.error(f"Fast testing: baseline fetch failed, using static bars: {e}")
+            logger.error(f"Fast testing: CPA fetch failed, using static values: {e}")
             rows = []
-        tot = {"core": [0.0, 0.0, 0], "led": [0.0, 0.0, 0]}   # spend, revenue, atcs
+        tot = {"core": [0.0, 0.0, 0], "led": [0.0, 0.0, 0]}   # spend, revenue, purchases
         for r in rows:
             t = tot["led" if _is_led(r.get("ad_name"), r.get("adset_name"), r.get("campaign_name")) else "core"]
-            t[0] += r["spend"]; t[1] += r["revenue"]; t[2] += r["atcs"]
-        for k, (spend, rev, atcs) in tot.items():
-            if atcs < BASELINE_MIN_ATCS or spend <= 0:
-                info[k] = f"static ${STATIC_BAR[k]:.2f} (only {atcs} ATCs in {BASELINE_DAYS}d)"
+            t[0] += r["spend"]
+            t[1] += r["revenue"]
+            t[2] += r["purchases"]
+        for k, (spend, rev, purch) in tot.items():
+            if purch < BASELINE_MIN_PURCHASES or spend <= 0:
+                info[k] = f"static ${STATIC_CPA[k]:.0f} (only {purch} purchases in {BASELINE_DAYS}d)"
                 continue
-            raw = spend / atcs
-            lo, hi = STATIC_BAR[k] * BAR_CLAMP[0], STATIC_BAR[k] * BAR_CLAMP[1]
-            bars[k] = round(min(max(raw, lo), hi), 2)
-            info[k] = (f"account avg ${raw:.2f}/ATC (${spend:,.0f} / {atcs:,} ATCs, ROAS {rev / spend:.2f})"
-                       + ("" if lo <= raw <= hi else f" — clamped to ${bars[k]:.2f}"))
-    _bar_cache[config.meta_ad_account_id] = (today, bars, info)
-    _bar, _bar_info = dict(bars), dict(info)
-    logger.info(f"Fast testing bars: {_bar} — {_bar_info}")
-    return _bar
+            raw = spend / purch
+            lo, hi = STATIC_CPA[k] * CPA_CLAMP[0], STATIC_CPA[k] * CPA_CLAMP[1]
+            cpa[k] = round(min(max(raw, lo), hi), 2)
+            info[k] = (f"${raw:.0f} per purchase (${spend:,.0f} / {purch:,} purchases, ROAS {rev / spend:.2f})"
+                       + ("" if lo <= raw <= hi else f" — clamped to ${cpa[k]:.0f}"))
+    _cpa_cache[config.meta_ad_account_id] = (today, cpa, info)
+    _cpa, _cpa_info = dict(cpa), dict(info)
+    logger.info(f"Fast testing CPA: {_cpa} — {_cpa_info}")
+    return _cpa
 
 
-def _kill_reason(m: dict, led: bool) -> str | None:
-    spend, atcs, cpa, ctr, roas = _metrics(m)
-    if m.get("purchases", 0) >= 1 and roas >= PROTECT_ROAS:
-        return None
-    g = _gates(led)
-    g1, g2, c2, g3, c3, cb = g["g1"], g["g2"], g["c2"], g["g3"], g["c3"], g["cb"]
-    if spend >= g1 and atcs == 0:
-        return f"${spend:.0f} spent, 0 ATCs (gate 1: ${g1:.0f})"
-    if spend >= g2 and cpa > c2:
-        return f"${spend:.0f} spent, {atcs} ATC at ${cpa:.2f}/ATC > ${c2:.0f} (gate 2)"
-    if spend >= g3 and cpa > c3:
-        return f"${spend:.0f} spent, {atcs} ATC at ${cpa:.2f}/ATC > ${c3:.0f} (gate 3)"
-    if spend >= g3 and ctr > CLICKBAIT_CTR and cpa > cb:
-        return f"${spend:.0f} spent, CTR {ctr:.1f}% > {CLICKBAIT_CTR:g}% with ${cpa:.2f}/ATC (clickbait)"
+def thresholds(led: bool) -> dict:
+    c = _cpa["led" if led else "core"]
+    return {"cpa": c, "t1_spend": T1_SPEND_X * c, "t2_spend": T2_SPEND_X * c, "proven_spend": PROVEN_SPEND_X * c}
+
+
+def kill_reason(m: dict, led: bool) -> tuple[str, str] | None:
+    """(tag, reason) when an ad set's since-launch numbers fail a tier."""
+    th = thresholds(led)
+    spend, purch = m["spend"], m["purchases"]
+    if spend >= th["t1_spend"] and purch == 0:
+        return TAG_NO_SALES, f"${spend:.0f} spent since launch, 0 purchases (limit ${th['t1_spend']:.0f} = {T1_SPEND_X:g}x CPA)"
+    if spend >= th["t2_spend"] and _roas(m) < T2_ROAS:
+        return TAG_LOW_ROAS, (f"${spend:.0f} spent since launch, {int(purch)} purch, ROAS {_roas(m):.2f} < {T2_ROAS:g} "
+                              f"(limit ${th['t2_spend']:.0f} = {T2_SPEND_X:g}x CPA)")
     return None
 
 
-def _recent_good(m: dict | None, led: bool) -> str | None:
-    """Previous complete days look good -> reason to hold off a strike."""
-    if not m:
-        return None
-    spend, atcs, cpa, ctr, roas = _metrics(m)
-    if spend < HOLD_MIN_SPEND:
-        return None
-    bar = _bar["led" if led else "core"]
-    if atcs >= HOLD_MIN_ATCS and cpa <= bar and ctr <= WIN_CTR:
-        return f"previous {HOLD_DAYS} days good: ${spend:.0f}, {atcs} ATC at ${cpa:.2f}/ATC"
-    if m.get("purchases", 0) >= 1 and roas >= HOLD_ROAS:
-        return f"previous {HOLD_DAYS} days good: ${spend:.0f} at ROAS {roas:.2f}"
-    return None
-
-
-def _win_reason(m: dict, led: bool) -> str | None:
-    spend, atcs, cpa, ctr, roas = _metrics(m)
-    bar = _bar["led" if led else "core"]
-    if spend >= WIN_SPEND and atcs >= WIN_ATCS and cpa <= bar and ctr <= WIN_CTR:
-        return (f"${spend:.0f} spent, {atcs} ATC at ${cpa:.2f}/ATC (bar ${bar:.0f}), CTR {ctr:.1f}%, "
-                f"{m.get('purchases', 0)} purch, ROAS {roas:.2f}")
-    return None
+def is_proven(m: dict, led: bool) -> bool:
+    return (m["spend"] >= thresholds(led)["proven_spend"] and m["purchases"] >= PROVEN_PURCHASES
+            and _roas(m) >= PROVEN_ROAS)
 
 
 def _fetch_active_testing_ads(config: Config) -> list[dict]:
     url = f"{API_BASE}/{config.meta_ad_account_id}/ads"
     params = {
         "access_token": config.meta_access_token,
-        "fields": "id,name,created_time,campaign{name},adset{id,name}",
+        "fields": "id,name,campaign{name},adset{id,name,created_time}",
         "limit": 500,
         "filtering": '[{"field":"effective_status","operator":"IN","value":["ACTIVE"]}]',
     }
@@ -224,8 +175,9 @@ def _fetch_active_testing_ads(config: Config) -> list[dict]:
             campaign = (row.get("campaign") or {}).get("name", "")
             if _is_testing_campaign(campaign):
                 adset = row.get("adset") or {}
-                out.append({"id": row["id"], "name": row.get("name", ""), "created": row.get("created_time", ""),
-                            "campaign": campaign, "adset_id": adset.get("id", ""), "adset": adset.get("name", "")})
+                out.append({"id": row["id"], "name": row.get("name", ""), "campaign": campaign,
+                            "adset_id": adset.get("id", ""), "adset": adset.get("name", ""),
+                            "adset_created": adset.get("created_time", "")})
         url = data.get("paging", {}).get("next")
     return out
 
@@ -237,120 +189,85 @@ def _launch_date(created: str) -> date | None:
         return None
 
 
-def _first_time(obj_id: str, kind: str, today: date) -> bool:
-    if _notified.get((obj_id, kind)) == today:
-        return False
-    _notified[(obj_id, kind)] = today
-    return True
-
-
-def _judge(rows: list[dict], key: str, obj_id: str, name: str, launched: date | None,
-           today: date, led: bool) -> tuple[str | None, bool, dict | None]:
-    """Returns (kill reason or None, is_second_chance, window metrics)."""
-    second = _tagged(name, TAG_SECOND)
-    if second:
-        window = [r for r in rows if r["date"] == today]
-    else:
-        if not launched or launched < today - timedelta(days=LOOKBACK_DAYS - 1):
-            return None, False, None
-        window = [r for r in rows if r["date"] >= launched]
-    if not window:
-        return None, second, None
-    m = _aggregate(window, key)[obj_id]
-    why = _kill_reason(m, led)
-    if why:
-        # A purchase today at ROAS >= 1.10 protects too (the ad set stop-loss restarts at that level).
-        t = _aggregate([r for r in rows if r["date"] == today], key).get(obj_id)
-        if t and t.get("purchases", 0) >= 1 and t["spend"] and t["revenue"] / t["spend"] >= TODAY_PROTECT_ROAS:
-            why = None
-    if why:
-        prev = [r for r in rows if today - timedelta(days=HOLD_DAYS) <= r["date"] < today]
-        held = _recent_good(_aggregate(prev, key).get(obj_id) if prev else None, led)
-        if held:
-            logger.info(f"Fast testing: held {obj_id} ({name}) — {why}; {held}")
-            why = None
-    return why, second, m
-
-
-def _act(config: Config, obj_id: str, name: str, adset_name: str, why: str, second: bool,
-         level: str, live: bool, today: date) -> FastAction | None:
-    kind = "off" if second else "strike"
-    act = FastAction(obj_id, name, adset_name, kind, "would_pause",
-                     why + (" — today, on its 2nd chance" if second else ""), level)
-    if live:
-        ok, err = _update_ad_status(config, obj_id, "PAUSED")
-        if not ok:
-            act.action, act.reason = "failed", f"{act.reason} — pause failed: {err}"
-        else:
-            base = name.replace(TAG_SECOND, "").replace(TAG_PAUSE, "")
-            new = base + (TAG_OFF if second else TAG_PAUSE)
-            renamed, rerr = _rename(config, obj_id, new)
-            act.action = "paused" if renamed else "paused (rename failed)"
-            if not renamed:
-                act.reason += f" — rename failed: {rerr}"
-    elif not _first_time(obj_id, kind, today):
-        return None
-    logger.info(f"Fast testing: {act.action} {level} {obj_id} ({name}) — {act.reason}")
-    return act
-
-
-def run_fast_testing(config: Config, dry_run: bool = False) -> list[FastAction]:
-    """Hourly. Returns only NEW actions/alerts (repeat previews are not re-posted)."""
-    if not FAST_TESTING_ENABLED:
-        return []
-    live = FAST_TESTING_LIVE and not dry_run
+def adset_snapshots(config: Config) -> list[dict]:
+    """Every active testing ad set launched in the last 14 days, with since-launch totals and its top ad."""
     today = _today()
-    refresh_bar(config)
+    refresh_cpa(config)
     ads = _fetch_active_testing_ads(config)
     if not ads:
         return []
     rows = _fetch_daily(config, None, _is_testing_campaign, "testing",
-                        today - timedelta(days=max(LOOKBACK_DAYS, HOLD_DAYS + 1) - 1), today, active_only=True)
-    by_ad: dict[str, list[dict]] = {}
-    by_adset: dict[str, list[dict]] = {}
+                        today - timedelta(days=LOOKBACK_DAYS - 1), today, active_only=True)
+    totals: dict[str, dict] = defaultdict(_zero)
+    by_ad: dict[str, dict[str, dict]] = defaultdict(lambda: defaultdict(lambda: {"spend": 0.0, "name": ""}))
     for r in rows:
-        by_ad.setdefault(r["ad_id"], []).append(r)
-        by_adset.setdefault(r["adset_id"], []).append(r)
+        t = totals[r["adset_id"]]
+        for f in FIELDS:
+            t[f] += r.get(f, 0)
+        a = by_ad[r["adset_id"]][r["ad_id"]]
+        a["spend"] += r["spend"]
+        a["name"] = r["ad_name"]
 
-    actions: list[FastAction] = []
-
-    # Ad sets first: launch = earliest launch of its active ads.
-    killed_adsets: set[str] = set()
-    if ADSET_GATES_ENABLED:
-        adsets: dict[str, dict] = {}
-        for ad in ads:
-            s = adsets.setdefault(ad["adset_id"], {"name": ad["adset"], "campaign": ad["campaign"], "launched": None})
-            d = _launch_date(ad["created"])
-            if d and (s["launched"] is None or d < s["launched"]):
-                s["launched"] = d
-        for adset_id, s in adsets.items():
-            if not adset_id or any(t in s["name"].upper() for t in ("OFF", "RUN")):
-                continue
-            led = _is_led(s["name"], s["campaign"])
-            why, second, _ = _judge(by_adset.get(adset_id, []), "adset_id", adset_id, s["name"],
-                                    s["launched"], today, led)
-            if why:
-                killed_adsets.add(adset_id)
-                act = _act(config, adset_id, s["name"], s["name"], why, second, "adset", live, today)
-                if act:
-                    actions.append(act)
-
+    out, seen = [], set()
     for ad in ads:
-        name, adset = ad["name"], ad["adset"]
-        if ad["adset_id"] in killed_adsets or any(t in (name + " " + adset).upper() for t in ("OFF", "RUN")):
+        sid = ad["adset_id"]
+        if not sid or sid in seen:
             continue
-        led = _is_led(name, adset, ad["campaign"])
-        why, second, m = _judge(by_ad.get(ad["id"], []), "ad_id", ad["id"], name,
-                                _launch_date(ad["created"]), today, led)
-        if why:
-            act = _act(config, ad["id"], name, adset, why, second, "ad", live, today)
-            if act:
-                actions.append(act)
+        seen.add(sid)
+        if any(t in ad["adset"].upper() for t in ("OFF", "RUN")):
             continue
-        if m and "WINNER" not in name.upper():
-            win = _win_reason(m, led)
-            if win and _first_time(ad["id"], "winner", today):
-                actions.append(FastAction(ad["id"], name, adset, "winner", "alert", win))
+        launched = _launch_date(ad["adset_created"])
+        if not launched or launched < today - timedelta(days=LOOKBACK_DAYS - 1):
+            continue                  # older ad sets: since-launch totals would be incomplete
+        m = totals.get(sid)
+        if not m or m["spend"] <= 0:
+            continue
+        top = max(by_ad[sid].values(), key=lambda a: a["spend"], default={"spend": 0.0, "name": ""})
+        out.append({"adset_id": sid, "adset": ad["adset"], "campaign": ad["campaign"], "launched": launched,
+                    "led": _is_led(ad["adset"], ad["campaign"]), "m": m,
+                    "top_ad": top["name"], "top_share": top["spend"] / m["spend"] if m["spend"] else 0.0})
+    return out
+
+
+def _first_time(obj_id: str, kind: str, today: date | None) -> bool:
+    """today=None: once per process (proven alerts); otherwise once per day (previews)."""
+    key = (obj_id, kind)
+    if key in _notified and (today is None or _notified[key] == today):
+        return False
+    _notified[key] = today or _today()
+    return True
+
+
+def run_fast_testing(config: Config, dry_run: bool = False) -> list[FastAction]:
+    """Hourly. Returns only NEW actions/alerts."""
+    if not FAST_TESTING_ENABLED:
+        return []
+    live = FAST_TESTING_LIVE and not dry_run
+    today = _today()
+    actions: list[FastAction] = []
+    for s in adset_snapshots(config):
+        m, led, sid, name = s["m"], s["led"], s["adset_id"], s["adset"]
+        kill = kill_reason(m, led)
+        if kill:
+            tag, why = kill
+            act = FastAction(sid, name, name, "off", "would_turn_off", why)
+            if live:
+                ok, err = _update_ad_status(config, sid, "PAUSED")
+                if not ok:
+                    act.action, act.reason = "failed", f"{why} — pause failed: {err}"
+                else:
+                    renamed, rerr = _rename(config, sid, name.replace(TAG_PAUSE, "") + tag)
+                    act.action = "turned_off" if renamed else "turned_off (rename failed)"
+                    if not renamed:
+                        act.reason += f" — rename failed: {rerr}"
+            elif not _first_time(sid, "off", today):
+                continue
+            logger.info(f"Fast testing: {act.action} ad set {sid} ({name}) — {act.reason}")
+            actions.append(act)
+        elif is_proven(m, led) and "WINNER" not in s["top_ad"].upper() and _first_time(sid, "proven", None):
+            actions.append(FastAction(sid, name, name, "proven", "alert", (
+                f"${m['spend']:.0f} spent, {int(m['purchases'])} purchases, ROAS {_roas(m):.2f} — "
+                f"top ad *{s['top_ad']}* ({s['top_share']:.0%} of the spend)")))
     return actions
 
 
@@ -368,15 +285,17 @@ def _active_testing_campaigns(config: Config) -> list[str]:
 
 
 def run_fast_testing_midnight(config: Config, dry_run: bool = False) -> list[FastAction]:
-    """12:05am: give yesterday's FAST PAUSE ads and ad sets their second chance."""
+    """12:05am: undo leftovers of the earlier strike system — restart anything still tagged
+    FAST PAUSE and drop the tag (those pauses were based on cart cost, which the backtest
+    showed does not predict ROAS). A no-op once none are left."""
     if not (FAST_TESTING_ENABLED and FAST_TESTING_LIVE) or dry_run:
         return []
+    tag = TAG_PAUSE.strip(" -")
     actions: list[FastAction] = []
     for cid in _active_testing_campaigns(config):
-        for edge, level in (("adsets", "adset"), ("ads", "ad")):
+        for edge in ("adsets", "ads"):
             url = f"{API_BASE}/{cid}/{edge}"
-            fields = "id,name,status" + (",adset{name}" if edge == "ads" else "")
-            params = {"access_token": config.meta_access_token, "fields": fields, "limit": 500,
+            params = {"access_token": config.meta_access_token, "fields": "id,name,status", "limit": 500,
                       "filtering": '[{"field":"effective_status","operator":"IN","value":["PAUSED","ADSET_PAUSED"]}]'}
             first = True
             while url:
@@ -384,19 +303,18 @@ def run_fast_testing_midnight(config: Config, dry_run: bool = False) -> list[Fas
                 first = False
                 for o in data.get("data", []):
                     name = o.get("name", "")
-                    if o.get("status") != "PAUSED" or not _tagged(name, TAG_PAUSE):
+                    if o.get("status") != "PAUSED" or tag not in name or "OFF" in name.upper():
                         continue
-                    adset = (o.get("adset") or {}).get("name", "") if edge == "ads" else name
-                    act = FastAction(o["id"], name, adset, "restart", "restarted",
-                                     "second chance after a fast pause", level)
+                    act = FastAction(o["id"], name, name, "restart", "restarted",
+                                     "cart-cost pause undone", "adset" if edge == "adsets" else "ad")
                     ok, err = _update_ad_status(config, o["id"], "ACTIVE")
                     if not ok:
                         act.action, act.reason = "failed", f"restart failed: {err}"
                     else:
-                        renamed, rerr = _rename(config, o["id"], name.replace(TAG_PAUSE, "") + TAG_SECOND)
+                        renamed, rerr = _rename(config, o["id"], name.replace(TAG_PAUSE, ""))
                         if not renamed:
                             act.action, act.reason = "restarted (rename failed)", rerr
-                    logger.info(f"Fast testing midnight: {act.action} {level} {o['id']} ({name})")
+                    logger.info(f"Fast testing midnight: {act.action} {o['id']} ({name})")
                     actions.append(act)
                 url = data.get("paging", {}).get("next")
     return actions
@@ -406,26 +324,21 @@ def send_fast_testing_report(actions: list[FastAction], config: Config, title: s
     if not actions:
         return True
     mode = "LIVE" if FAST_TESTING_LIVE else "PREVIEW — nothing changed"
+    core, led = thresholds(False), thresholds(True)
     groups = [
-        ("off", "*⛔ 2nd fail — OFF FAST*"),
-        ("strike", "*⏸️ Strike 1 — paused, back tomorrow on a 2nd chance*" if FAST_TESTING_LIVE
-                   else "*⏸️ Would pause (strike 1)*"),
-        ("winner", "*🌱 Early winner — consider raising the budget*"),
-        ("restart", "*🔁 Second chance — restarted for today*"),
+        ("off", "*⛔ Ad set turned off*" if FAST_TESTING_LIVE else "*⛔ Would turn off (ad set)*"),
+        ("proven", "*🏆 Proven — move the top ad by post ID, and keep this ad set running*"),
+        ("restart", "*🔁 Restarted (earlier cart-cost pause undone)*"),
     ]
-    def gate_txt(label: str, led: bool) -> str:
-        g = _gates(led)
-        return (f"{label} bar ${g['bar']:.2f}/ATC → kill at ${g['g1']:.0f} & 0 ATC │ ${g['g2']:.0f} & >${g['c2']:.0f}/ATC │ "
-                f"${g['g3']:.0f} & >${g['c3']:.0f}/ATC or CTR>{CLICKBAIT_CTR:g}% & >${g['cb']:.0f}")
     blocks = [
         {"type": "header", "text": {"type": "plain_text", "text": f"{title} — {len(actions)}"}},
         {"type": "context", "elements": [{"type": "mrkdwn", "text": (
-            f"*[{mode}]* TESTING ads & ad sets since launch. "
-            f"Bar = account average cost/ATC, last {BASELINE_DAYS} days: MIK/GHK {_bar_info.get('core', '')} │ "
-            f"LED {_bar_info.get('led', '')}\n"
-            f"{gate_txt('MIK/GHK', False)}\n{gate_txt('LED', True)}\n"
-            f"Purchase at ROAS ≥{PROTECT_ROAS:g} protects; a good previous {HOLD_DAYS} days holds off a strike. "
-            f"Winner: ≥${WIN_SPEND:.0f}, ≥{WIN_ATCS} ATC under the bar, CTR ≤{WIN_CTR:g}%.")}]},
+            f"*[{mode}]* TESTING ad sets, since launch. Cost per purchase (last {BASELINE_DAYS}d): "
+            f"MIK/GHK {_cpa_info.get('core', '')} │ LED {_cpa_info.get('led', '')}\n"
+            f"Off: 0 purchases at ${core['t1_spend']:.0f} (LED ${led['t1_spend']:.0f}) │ ROAS<{T2_ROAS:g} at "
+            f"${core['t2_spend']:.0f} (LED ${led['t2_spend']:.0f}). "
+            f"Proven: {PROVEN_PURCHASES}+ purchases & ROAS ≥{PROVEN_ROAS:g} at ${core['proven_spend']:.0f} "
+            f"(LED ${led['proven_spend']:.0f}). Remove OFF from the name to bring one back.")}]},
     ]
     for kind, heading in groups:
         group = [a for a in actions if a.kind == kind]
@@ -433,9 +346,8 @@ def send_fast_testing_report(actions: list[FastAction], config: Config, title: s
             continue
         lines = []
         for a in group[:20]:
-            label = f"🗂️ *{a.ad_name}* (whole ad set)" if a.level == "adset" else f"*{a.ad_name}* — `{a.adset_name}`"
-            note = "" if a.action in ("paused", "would_pause", "alert", "restarted") else f" _({a.action})_"
-            lines.append(f"• {label} │ {a.reason}{note}")
+            note = "" if a.action in ("turned_off", "would_turn_off", "alert", "restarted") else f" _({a.action})_"
+            lines.append(f"• *{a.ad_name}* │ {a.reason}{note}")
         blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": heading + "\n" + "\n".join(lines)}})
     try:
         return requests.post(config.slack_webhook_url, json={"blocks": blocks}, timeout=10).ok

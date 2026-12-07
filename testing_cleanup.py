@@ -47,7 +47,7 @@ TESTING_CLEANUP_ENABLED = True
 SCALE_LOW_SPEND_ENABLED = True
 ALL_LOW_SPEND_ENABLED = True  # LOW SPEND on every campaign, not just TESTING / SCALE
 MIN_AD_AGE_DAYS = 7
-LOW_ROAS_ENABLED = True       # TESTING: 7d spend > $175 & 7d ROAS < 1.0 -> OFF LOW ROAS
+LOW_ROAS_ENABLED = False      # off: 90-day replay — the ads it stops went on to earn 1.16 (testing average), 3 good ads lost
 LOW_ROAS_SPEND = 175.0
 LOW_ROAS = 1.0
 LOW_SPEND = 10.0
@@ -65,7 +65,9 @@ NO_ATC_SPEND_3D = 100.0        # B. 3d spend > $100 & 0 ATCs                    
 LOSER_SPEND_3D = 150.0         # C. 3d spend > $150 & 3d ROAS < 0.8                 -> OFF LOW ROAS
 LOSER_ROAS_3D = 0.8
 # TESTING, last 3 complete days (never touches ROAS >= 1.0):
-TESTING_FAST_RULES_ENABLED = True
+# off: 90-day replay — ads stopped by the 3-day LOW ROAS / HIGH CPATC rules went on to earn 1.16-1.18
+# (the testing average) and 2-5 good ads were lost; fast_testing's ad-set rules replace them.
+TESTING_FAST_RULES_ENABLED = False
 T_ATC_SPEND_3D = 100.0         # B. spend > $100 & cost/ATC > $15 & ROAS < 1.0 -> OFF HIGH CPATC
 T_ATC_COST = 15.0
 T_LOSER_SPEND_3D = 200.0       # C. spend > $200 & ROAS < 1.0                  -> OFF LOW ROAS
