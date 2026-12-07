@@ -37,7 +37,12 @@ def run_backtest(config: Config, days: int = 60) -> tuple[dict, list[dict]]:
     ft.refresh_cpa(config)
     until = _today() - timedelta(days=1)
     since = until - timedelta(days=days - 1)
-    rows = _fetch_daily(config, None, _is_testing_campaign, "testing", since, until, active_only=False)
+    # Whole-account history in one request is too much for Meta beyond ~60 days: fetch in 15-day chunks.
+    rows, start = [], since
+    while start <= until:
+        end = min(start + timedelta(days=14), until)
+        rows += _fetch_daily(config, None, _is_testing_campaign, "testing", start, end, active_only=False)
+        start = end + timedelta(days=1)
 
     by_set: dict[str, dict] = defaultdict(lambda: defaultdict(ft._zero))
     meta: dict[str, dict] = {}
