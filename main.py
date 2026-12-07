@@ -323,6 +323,20 @@ def run_fast_testing(preview: bool = False) -> dict:
     return {"status": "ok", "mode": mode, "per_account": per_account}
 
 
+def run_fast_testing_bars() -> dict:
+    """Today's dynamic bars and the gates they produce (read-only)."""
+    from fast_testing import _bar_info, _gates, refresh_bar
+    per_account = []
+    for config in _per_account_configs():
+        refresh_bar(config)
+        per_account.append({"account": config.meta_ad_account_id,
+                            "mik_ghk": {"source": _bar_info.get("core"), **{k: round(v, 2) for k, v in _gates(False).items()}},
+                            "led": {"source": _bar_info.get("led"), **{k: round(v, 2) for k, v in _gates(True).items()}}})
+    return {"status": "ok", "gate_key": {"bar": "winner line", "g1": "spend for 0-ATC kill", "g2/c2": "spend / cost-ATC kill",
+                                         "g3/c3": "spend / cost-ATC kill", "cb": "cost-ATC with CTR>4% kill"},
+            "per_account": per_account}
+
+
 def run_fast_testing_midnight() -> dict:
     """12:05am: restart yesterday's FAST PAUSE ads as 2ND CHANCE."""
     from fast_testing import run_fast_testing_midnight as _run, send_fast_testing_report

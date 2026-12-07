@@ -7,8 +7,8 @@ Ad set level catches spend spread thin across several ads (e.g. $100 over 5 ads
 for 4 ATCs, where no single ad reaches a gate).
 Purchases report late, so they are only used to PROTECT, never to kill.
 
-BAR = cost per add-to-cart that still makes 1.5 ROAS, recalculated daily from
-the account's last 14 days, LED and MIK/GHK separately (see refresh_bar).
+BAR = the account's average cost per add-to-cart over the last 14 days,
+recalculated daily, LED and MIK/GHK separately (see refresh_bar).
 At a $7 bar ($11 LED) the gates come out at the old static numbers.
 
 KILL GATES — same for ads and ad sets:
@@ -55,18 +55,16 @@ ADSET_GATES_ENABLED = True
 LOOKBACK_DAYS = 7              # only ads / ad sets launched in the last 7 days are judged since launch
 
 # ---- Dynamic bar ----------------------------------------------------------
-# The "bar" is the cost per add-to-cart that still makes TARGET_ROAS, worked out
-# daily from the whole account's last 14 days (all active campaigns), split
-# LED vs everything else (MIK / GHK / PDRN):
-#     bar = (revenue / add-to-carts) / TARGET_ROAS
-# i.e. what an add-to-cart is currently worth, divided by the ROAS we need.
-# It moves with AOV and cart-to-purchase rate, but stays tied to profit (a
-# plain account average would drift worse whenever the whole account dips).
+# The "bar" is the ACCOUNT AVERAGE cost per add-to-cart over the last 14
+# complete days (all active campaigns), split LED vs everything else
+# (MIK / GHK / PDRN):   bar = spend / add-to-carts
+# Below the bar = potential winner; well above it = strike (gates below).
+# The account's ROAS for the same window is shown alongside, so you can see
+# when the average itself is loose (whole account having a bad fortnight).
 # Falls back to the static bars below with too little data, and is clamped to
 # 0.6x-1.5x of them so a tracking glitch can't produce silly gates.
 DYNAMIC_BAR_ENABLED = True
-TARGET_ROAS = 1.5
-BASELINE_DAYS = 14             # complete days, ending 2 days ago (late purchases)
+BASELINE_DAYS = 14             # complete days, ending yesterday
 BASELINE_MIN_ATCS = 150
 STATIC_BAR = {"core": 7.0, "led": 11.0}
 BAR_CLAMP = (0.6, 1.5)
@@ -143,7 +141,7 @@ def refresh_bar(config: Config) -> dict[str, float]:
         return _bar
     bars, info = dict(STATIC_BAR), {k: "static" for k in STATIC_BAR}
     if DYNAMIC_BAR_ENABLED:
-        until = today - timedelta(days=2)
+        until = today - timedelta(days=1)
         try:
             rows = _fetch_daily(config, None, lambda _n: True, "all",
                                 until - timedelta(days=BASELINE_DAYS - 1), until, active_only=True)
@@ -155,15 +153,14 @@ def refresh_bar(config: Config) -> dict[str, float]:
             t = tot["led" if _is_led(r.get("ad_name"), r.get("adset_name"), r.get("campaign_name")) else "core"]
             t[0] += r["spend"]; t[1] += r["revenue"]; t[2] += r["atcs"]
         for k, (spend, rev, atcs) in tot.items():
-            if atcs < BASELINE_MIN_ATCS or rev <= 0:
-                info[k] = f"static (only {atcs} ATCs in {BASELINE_DAYS}d)"
+            if atcs < BASELINE_MIN_ATCS or spend <= 0:
+                info[k] = f"static ${STATIC_BAR[k]:.2f} (only {atcs} ATCs in {BASELINE_DAYS}d)"
                 continue
-            raw = rev / atcs / TARGET_ROAS
+            raw = spend / atcs
             lo, hi = STATIC_BAR[k] * BAR_CLAMP[0], STATIC_BAR[k] * BAR_CLAMP[1]
             bars[k] = round(min(max(raw, lo), hi), 2)
-            info[k] = (f"${rev / atcs:.2f} revenue per ATC ÷ {TARGET_ROAS:g} = ${raw:.2f}"
-                       + ("" if lo <= raw <= hi else f" (clamped to ${bars[k]:.2f})")
-                       + f"; account avg ${spend / atcs:.2f}/ATC")
+            info[k] = (f"account avg ${raw:.2f}/ATC (${spend:,.0f} / {atcs:,} ATCs, ROAS {rev / spend:.2f})"
+                       + ("" if lo <= raw <= hi else f" — clamped to ${bars[k]:.2f}"))
     _bar_cache[config.meta_ad_account_id] = (today, bars, info)
     _bar, _bar_info = dict(bars), dict(info)
     logger.info(f"Fast testing bars: {_bar} — {_bar_info}")
@@ -424,7 +421,8 @@ def send_fast_testing_report(actions: list[FastAction], config: Config, title: s
         {"type": "header", "text": {"type": "plain_text", "text": f"{title} — {len(actions)}"}},
         {"type": "context", "elements": [{"type": "mrkdwn", "text": (
             f"*[{mode}]* TESTING ads & ad sets since launch. "
-            f"Bars = account's last {BASELINE_DAYS}d revenue per ATC ÷ {TARGET_ROAS:g} ROAS.\n"
+            f"Bar = account average cost/ATC, last {BASELINE_DAYS} days: MIK/GHK {_bar_info.get('core', '')} │ "
+            f"LED {_bar_info.get('led', '')}\n"
             f"{gate_txt('MIK/GHK', False)}\n{gate_txt('LED', True)}\n"
             f"Purchase at ROAS ≥{PROTECT_ROAS:g} protects; a good previous {HOLD_DAYS} days holds off a strike. "
             f"Winner: ≥${WIN_SPEND:.0f}, ≥{WIN_ATCS} ATC under the bar, CTR ≤{WIN_CTR:g}%.")}]},

@@ -47,6 +47,7 @@ from main import (
     run_graduation_report,
     run_fast_testing,
     run_fast_testing_midnight,
+    run_fast_testing_bars,
 )
 
 logger = logging.getLogger(__name__)
@@ -99,6 +100,12 @@ class TriggerHandler(BaseHTTPRequestHandler):
                 self._respond(200, run_graduation_report())
             except Exception as e:
                 logger.error(f"Graduation report failed: {e}")
+                self._respond(500, {"status": "error", "message": str(e)})
+        elif self.path == "/fast-testing-bars":
+            try:
+                self._respond(200, run_fast_testing_bars())
+            except Exception as e:
+                logger.error(f"Fast testing bars failed: {e}")
                 self._respond(500, {"status": "error", "message": str(e)})
         elif self.path == "/fast-testing-preview":
             try:

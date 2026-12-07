@@ -6,7 +6,7 @@ For every ACTIVE ad in a TESTING campaign, over the last 7 complete days:
     - it took at least half of its adset's spend (Meta's pick), and
     - it has 5+ add-to-carts, and
     - cost per add-to-cart is under the dynamic bar (fast_testing.refresh_bar:
-      account revenue per ATC ÷ 1.5, LED separate), and
+      the account's 14-day average cost/ATC, LED separate), and
     - link CTR is 4% or lower (higher-CTR ads drew cheap curiosity clicks
       and none of them beat 1.31 ROAS over 30 days)
   "watch" when it is Meta's pick but misses one of those bars — usually the
@@ -116,8 +116,8 @@ def send_graduation_report(rows: list[GradRow], config: Config) -> bool:
         {"type": "header", "text": {"type": "plain_text", "text": f"🎓 Testing graduation — {len(ready)} ready"}},
         {"type": "context", "elements": [{"type": "mrkdwn", "text": (
             f"Last 7 complete days. Ready = ≥{MIN_SHARE:.0%} of its adset's spend, ≥{MIN_ATCS} ATCs, "
-            f"cost/ATC under today's bar (MIK/GHK ${_bar_now('core'):.2f}, LED ${_bar_now('led'):.2f} — account revenue "
-            f"per ATC ÷ 1.5), CTR ≤ {MAX_CTR:g}%. "
+            f"cost/ATC under the account's 14-day average (MIK/GHK ${_bar_now('core'):.2f}, LED ${_bar_now('led'):.2f}), "
+            f"CTR ≤ {MAX_CTR:g}%. "
             f"Going into ROW? Aim for cost/ATC under ~$4. Report only.")}]},
     ]
     if ready:
