@@ -39,9 +39,11 @@ logger = logging.getLogger(__name__)
 DISASTER_STOP_ENABLED = True
 # Intra-day pausing is OFF. Hour-by-hour replay (21 days): at $180 / ROAS < 1.2 it would fire on 69%
 # of big-spend ad-days around 9am (purchases report late), mostly on the biggest earner, and the same
-# ads earned 1.23 the next day — it cuts normal spend. The 12:05am restart below stays on so anything
-# it paused before this change comes back.
+# ads earned 1.23 the next day — it cuts normal spend.
 DISASTER_PAUSE_ENABLED = False
+# The 12:05am restart is off too: with the pause off, the only paused ads it could find were ones
+# paused by hand (it turned on any paused scaling ad that spent $180+ yesterday without OFF in the name).
+DISASTER_RESTART_ENABLED = False
 NO_PURCHASE_SPEND = 120.0      # ~2x target cost per purchase
 ATC_SPEND = 150.0
 ATC_PEER_MULT = 3.0
@@ -185,7 +187,7 @@ def run_disaster_stop(config: Config, dry_run: bool = False) -> list[DisasterAct
 
 def run_disaster_midnight(config: Config, dry_run: bool = False) -> list[DisasterAction]:
     """12:05am: switch back on ads the disaster stop paused yesterday."""
-    if not DISASTER_STOP_ENABLED:
+    if not DISASTER_STOP_ENABLED or not DISASTER_RESTART_ENABLED:
         return []
     yesterday = _today() - timedelta(days=1)
     rows = _fetch(config, yesterday - timedelta(days=_history_days() - 1), yesterday)
