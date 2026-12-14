@@ -663,6 +663,14 @@ def run_stop_loss(config: Config, dry_run: bool = False) -> tuple[list[StopLossA
     mode = "DRY RUN" if dry_run else "LIVE"
     logger.info(f"=== Stop-loss check [{mode}] ===")
 
+    # Every rule in here is off, so skip the Meta calls entirely. (It was still pulling
+    # today's data for every ad, plus statuses, every 15 minutes — and retrying on rate
+    # limits — which pushed the app into Meta's request limit for nothing.)
+    if not any(v for k, v in globals().items()
+               if k.endswith("_ENABLED") and k != "TESTING_ADSET_EARLY_ENABLED" and isinstance(v, bool)):
+        logger.info("Stop-loss: every rule is off — skipping")
+        return [], []
+
     # Fetch today's metrics
     today_ads = _fetch_today_metrics(config)
     if not today_ads:
