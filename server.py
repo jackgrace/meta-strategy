@@ -784,6 +784,14 @@ def _run_midnight_restart_scheduler():
         logger.info(f"Midnight-restart scheduler: next run at {next_run.isoformat()} ({wait_seconds:.0f}s from now)")
         time.sleep(wait_seconds)
 
+        # One-off (15 Dec 2026 only): campaigns paused for the Meta outage come back on.
+        try:
+            from one_off_restart import run_one_off_campaign_restart
+            run_one_off_campaign_restart()
+        except Exception as e:
+            logger.error(f"One-off campaign restart failed: {e}")
+            _send_stop_loss_failure(f"one-off campaign restart: {type(e).__name__}: {e}")
+
         # Retire chronic TESTING losers first so the restart below skips them.
         try:
             logger.info("Scheduler: running 12:05am AEST testing retire")
