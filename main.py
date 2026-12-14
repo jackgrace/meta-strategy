@@ -308,6 +308,14 @@ def run_testing_clickbait(preview: bool = False) -> dict:
             "per_account": per_account}
 
 
+def run_pace_check(alert: bool = True) -> dict:
+    """Hourly: account spend so far vs usual by this hour; Slack alert when running 2x+ fast. alert=False: read only."""
+    from pace_alert import check_pace, run_pace_alert
+    config = _per_account_configs()[0]     # main account
+    result = run_pace_alert(config) if alert else check_pace(config)
+    return {"status": "ok", "account": config.meta_ad_account_id, "pace": result}
+
+
 def run_post_report(slack: bool = True) -> dict:
     """Daily: scaling posts that drag across all their copies, and posts worth copying (report only)."""
     from post_report import POST_REPORT_ENABLED, build_post_report, send_post_report

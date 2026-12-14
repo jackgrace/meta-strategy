@@ -49,6 +49,7 @@ from main import (
     run_fast_testing_midnight,
     run_fast_testing_bars,
     run_post_report,
+    run_pace_check,
 )
 
 logger = logging.getLogger(__name__)
@@ -101,6 +102,12 @@ class TriggerHandler(BaseHTTPRequestHandler):
                 self._respond(200, run_graduation_report())
             except Exception as e:
                 logger.error(f"Graduation report failed: {e}")
+                self._respond(500, {"status": "error", "message": str(e)})
+        elif self.path == "/pace-check":
+            try:
+                self._respond(200, run_pace_check(alert=False))
+            except Exception as e:
+                logger.error(f"Pace check failed: {e}")
                 self._respond(500, {"status": "error", "message": str(e)})
         elif self.path == "/post-report":
             try:
@@ -670,6 +677,8 @@ def _send_stop_loss_failure(error_msg: str):
 
 FAST_TESTING_INTERVAL = 60 * 60   # seconds; drop to 15 * 60 when budgets get big
 _fast_testing_last_run = [0.0]
+PACE_CHECK_INTERVAL = 60 * 60
+_pace_last_run = [0.0]
 
 
 def _run_stop_loss_scheduler():
@@ -719,6 +728,14 @@ def _run_stop_loss_scheduler():
             except Exception as e:
                 logger.error(f"Fast testing failed: {e}")
                 _send_stop_loss_failure(f"fast-testing: {type(e).__name__}: {e}")
+        # Pace alert hourly. Failures are only logged: it is an alert, and Slack-ing every
+        # failed check during a Meta outage would just add noise.
+        if time.time() - _pace_last_run[0] >= PACE_CHECK_INTERVAL - 60:
+            _pace_last_run[0] = time.time()
+            try:
+                run_pace_check()
+            except Exception as e:
+                logger.error(f"Pace check failed: {e}")
         try:
             logger.info("Scheduler: running 15-min ad disaster stop")
             run_disaster_stop()
