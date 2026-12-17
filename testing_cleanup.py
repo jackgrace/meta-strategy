@@ -100,6 +100,10 @@ BACKSTOP_ROAS_7D = 0.5
 BACKSTOP2_ENABLED = True
 BACKSTOP2_SPEND_7D = 1000.0
 BACKSTOP2_ROAS_7D = 1.0
+# ...unless the ad's 14-day ROAS is still >= 1.3: then a weak week is a dip, not a decline.
+# (History: ads killed with 14d >= 1.3 went on to 1.32; with 14d < 1.0 they went on to 0.90.
+#  Dec 12 it killed 1454920196852433 - Copy at 7d 0.94 while its 14d was 2.14.)
+BACKSTOP2_SPARE_ROAS_14D = 1.3
 
 
 @dataclass
@@ -249,7 +253,8 @@ def run_testing_cleanup(config: Config, dry_run: bool = False) -> list[CleanupAc
             label, why = "LOW ROAS", (f"7d spend ${spend:.2f} ≥ ${BACKSTOP_SPEND_7D:.0f} & 7d ROAS {roas:.2f} < "
                                       f"{BACKSTOP_ROAS_7D:g} (backstop)")
         elif BACKSTOP2_ENABLED and not _is_testing_campaign(ad["campaign_name"]) \
-                and spend >= BACKSTOP2_SPEND_7D and roas < BACKSTOP2_ROAS_7D:
+                and spend >= BACKSTOP2_SPEND_7D and roas < BACKSTOP2_ROAS_7D \
+                and not (s14 > 0 and r14 >= BACKSTOP2_SPARE_ROAS_14D):
             label, why = "LOW ROAS", (f"7d spend ${spend:.2f} ≥ ${BACKSTOP2_SPEND_7D:,.0f} & 7d ROAS {roas:.2f} < "
                                       f"{BACKSTOP2_ROAS_7D:g} (backstop)")
         elif SLOW_BLEED_ENABLED and not _is_testing_campaign(ad["campaign_name"]) \
@@ -326,7 +331,8 @@ def send_testing_cleanup_report(actions: list[CleanupAction], dry_run: bool, con
                f"→ OFF LOW ROAS." if SLOW_BLEED_ENABLED else "")
             + (f" │ Non-TESTING backstop, last 7 days: spend≥${BACKSTOP_SPEND_7D:.0f} & ROAS<{BACKSTOP_ROAS_7D:g} "
                f"→ OFF LOW ROAS." if BACKSTOP_ENABLED else "")
-            + (f" Or spend≥${BACKSTOP2_SPEND_7D:,.0f} & ROAS<{BACKSTOP2_ROAS_7D:g} → OFF LOW ROAS."
+            + (f" Or spend≥${BACKSTOP2_SPEND_7D:,.0f} & ROAS<{BACKSTOP2_ROAS_7D:g} → OFF LOW ROAS"
+               f" (not if 14-day ROAS ≥ {BACKSTOP2_SPARE_ROAS_14D:g})."
                if BACKSTOP2_ENABLED else "")
             + (f" │ TESTING, last 7 days, ad >{MIN_AD_AGE_DAYS} days old: spend>${LOW_ROAS_SPEND:.0f} & ROAS<{LOW_ROAS:g} "
                f"→ OFF LOW ROAS." if LOW_ROAS_ENABLED else "")
