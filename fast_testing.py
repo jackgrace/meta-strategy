@@ -59,6 +59,15 @@ LATE_SPEND_X = 11.0            # second checkpoint: x CPA (about $1,000 MIK/GHK,
 LATE_KILL_ROAS = 0.8           # under this at the second checkpoint -> OFF
 PROVEN_PURCHASES = 3
 PROVEN_ROAS = 1.3
+# Dry spell: an ad set past the first checkpoint that spent $300+ over the last 3 COMPLETE days
+# with zero purchases -> OFF NO SALES. Catches a winner that has burned out, which the
+# since-launch checks can't see (Husband Heist: $751 at 2.44, then $565 over 6 days, 0 sales,
+# lifetime still 1.39). 70-day replay: fired 6 times, all on ad sets already dying, no winner
+# lost; a $250 line would have cut DramaSketch just before it recovered. Applies to older ad
+# sets too (it only needs the last 3 days).
+DROUGHT_ENABLED = True
+DROUGHT_DAYS = 3
+DROUGHT_SPEND = 300.0
 
 # Dynamic CPA (cost per purchase), recalculated daily from the account.
 DYNAMIC_CPA_ENABLED = True
@@ -162,6 +171,18 @@ def kill_reason(m: dict, led: bool) -> tuple[str, str] | None:
                           f"(checkpoint ${limit:.0f})")
 
 
+def drought_reason(s: dict) -> tuple[str, str] | None:
+    """(tag, reason) when an ad set past the first checkpoint has gone DROUGHT_DAYS days without a sale."""
+    m, r = s["m"], s.get("recent") or _zero()
+    if not DROUGHT_ENABLED or m["spend"] < thresholds(s["led"])["check_spend"]:
+        return None
+    if r["spend"] >= DROUGHT_SPEND and r["purchases"] == 0:
+        life = "last 21 days" if s.get("old") else "since launch"
+        return TAG_NO_SALES, (f"${r['spend']:.0f} over the last {DROUGHT_DAYS} days, 0 purchases "
+                              f"({life} ${m['spend']:.0f}, {int(m['purchases'])} purch, ROAS {_roas(m):.2f})")
+    return None
+
+
 def is_proven(m: dict, led: bool) -> bool:
     return (m["spend"] >= thresholds(led)["check_spend"] and m["purchases"] >= PROVEN_PURCHASES
             and _roas(m) >= PROVEN_ROAS)
@@ -209,8 +230,10 @@ def _testing_rows(config: Config, since: date, until: date) -> list[dict]:
     return list(by_key.values())
 
 
-def adset_snapshots(config: Config) -> list[dict]:
-    """Every active testing ad set launched in the last 21 days, with since-launch totals and its top ad."""
+def adset_snapshots(config: Config, include_old: bool = False) -> list[dict]:
+    """Every active testing ad set launched in the last 21 days, with since-launch totals and its top ad.
+    include_old=True also returns older ad sets (flagged "old": their totals cover only 21 days), and
+    every snapshot carries "recent": totals for the last DROUGHT_DAYS complete days."""
     today = _today()
     refresh_cpa(config)
     ads = _fetch_active_testing_ads(config)
@@ -218,11 +241,16 @@ def adset_snapshots(config: Config) -> list[dict]:
         return []
     rows = _testing_rows(config, today - timedelta(days=LOOKBACK_DAYS - 1), today)
     totals: dict[str, dict] = defaultdict(_zero)
+    recent: dict[str, dict] = defaultdict(_zero)
+    recent_from = today - timedelta(days=DROUGHT_DAYS)
     by_ad: dict[str, dict[str, dict]] = defaultdict(lambda: defaultdict(lambda: {"spend": 0.0, "name": ""}))
     for r in rows:
         t = totals[r["adset_id"]]
         for f in FIELDS:
             t[f] += r.get(f, 0)
+        if recent_from <= r["date"] < today:          # complete days only
+            for f in FIELDS:
+                recent[r["adset_id"]][f] += r.get(f, 0)
         a = by_ad[r["adset_id"]][r["ad_id"]]
         a["spend"] += r["spend"]
         a["name"] = r["ad_name"]
@@ -236,14 +264,15 @@ def adset_snapshots(config: Config) -> list[dict]:
         if any(t in ad["adset"].upper() for t in ("OFF", "RUN")):
             continue
         launched = _launch_date(ad["adset_created"])
-        if not launched or launched < today - timedelta(days=LOOKBACK_DAYS - 1):
+        old = not launched or launched < today - timedelta(days=LOOKBACK_DAYS - 1)
+        if old and not include_old:
             continue                  # older ad sets: since-launch totals would be incomplete
         m = totals.get(sid)
         if not m or m["spend"] <= 0:
             continue
         top = max(by_ad[sid].values(), key=lambda a: a["spend"], default={"spend": 0.0, "name": ""})
         out.append({"adset_id": sid, "adset": ad["adset"], "campaign": ad["campaign"], "launched": launched,
-                    "led": _is_led(ad["adset"], ad["campaign"]), "m": m,
+                    "led": _is_led(ad["adset"], ad["campaign"]), "m": m, "old": old, "recent": recent[sid],
                     "top_ad": top["name"], "top_share": top["spend"] / m["spend"] if m["spend"] else 0.0})
     return out
 
@@ -264,9 +293,9 @@ def run_fast_testing(config: Config, dry_run: bool = False) -> list[FastAction]:
     live = FAST_TESTING_LIVE and not dry_run
     today = _today()
     actions: list[FastAction] = []
-    for s in adset_snapshots(config):
+    for s in adset_snapshots(config, include_old=DROUGHT_ENABLED):
         m, led, sid, name = s["m"], s["led"], s["adset_id"], s["adset"]
-        kill = kill_reason(m, led)
+        kill = (None if s["old"] else kill_reason(m, led)) or drought_reason(s)
         if kill:
             tag, why = kill
             act = FastAction(sid, name, name, "off", "would_turn_off", why)
@@ -283,7 +312,7 @@ def run_fast_testing(config: Config, dry_run: bool = False) -> list[FastAction]:
                 continue
             logger.info(f"Fast testing: {act.action} ad set {sid} ({name}) — {act.reason}")
             actions.append(act)
-        elif is_proven(m, led) and "WINNER" not in s["top_ad"].upper() and _first_time(sid, "proven", None):
+        elif not s["old"] and is_proven(m, led) and "WINNER" not in s["top_ad"].upper() and _first_time(sid, "proven", None):
             actions.append(FastAction(sid, name, name, "proven", "alert", (
                 f"${m['spend']:.0f} spent, {int(m['purchases'])} purchases, ROAS {_roas(m):.2f} — "
                 f"top ad *{s['top_ad']}* ({s['top_share']:.0%} of the spend)")))
@@ -386,7 +415,9 @@ def send_fast_testing_report(actions: list[FastAction], config: Config, title: s
             f"Checkpoint ${core['check_spend']:.0f} (LED ${led['check_spend']:.0f}) = {CHECK_SPEND_X:g}x cost per purchase: "
             f"ROAS<{KILL_ROAS:g} → off │ {PROVEN_PURCHASES}+ purchases & ROAS ≥{PROVEN_ROAS:g} → proven │ otherwise keeps running. "
             f"Second checkpoint ${core['late_spend']:.0f} (LED ${led['late_spend']:.0f}): ROAS<{LATE_KILL_ROAS:g} → off. "
-            f"Remove OFF from the name to bring one back.")}]},
+            + (f"Past the checkpoint, ${DROUGHT_SPEND:.0f}+ over the last {DROUGHT_DAYS} days with 0 purchases → off. "
+               if DROUGHT_ENABLED else "")
+            + "Remove OFF from the name to bring one back.")}]},
     ]
     for kind, heading in groups:
         group = [a for a in actions if a.kind == kind]
