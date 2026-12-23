@@ -50,6 +50,7 @@ from main import (
     run_fast_testing_bars,
     run_post_report,
     run_pace_check,
+    run_scale_watch,
 )
 
 logger = logging.getLogger(__name__)
@@ -102,6 +103,12 @@ class TriggerHandler(BaseHTTPRequestHandler):
                 self._respond(200, run_graduation_report())
             except Exception as e:
                 logger.error(f"Graduation report failed: {e}")
+                self._respond(500, {"status": "error", "message": str(e)})
+        elif self.path == "/scale-watch":
+            try:
+                self._respond(200, run_scale_watch(slack=False))
+            except Exception as e:
+                logger.error(f"Scale watch failed: {e}")
                 self._respond(500, {"status": "error", "message": str(e)})
         elif self.path == "/pace-check":
             try:
@@ -787,6 +794,12 @@ def _run_cap_report_scheduler():
         except Exception as e:
             logger.error(f"Post report failed: {e}")
             _send_stop_loss_failure(f"post-report: {type(e).__name__}: {e}")
+        try:
+            logger.info("Scheduler: running 1am AEST scale watch")
+            run_scale_watch()
+        except Exception as e:
+            logger.error(f"Scale watch failed: {e}")
+            _send_stop_loss_failure(f"scale-watch: {type(e).__name__}: {e}")
 
 
 def _run_midnight_restart_scheduler():

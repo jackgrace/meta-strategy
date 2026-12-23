@@ -308,6 +308,20 @@ def run_testing_clickbait(preview: bool = False) -> dict:
             "per_account": per_account}
 
 
+def run_scale_watch(slack: bool = True) -> dict:
+    """Daily 1am: scaling ads losing on both 7 and 14 days. Alert only, never pauses."""
+    from dataclasses import asdict
+    from scale_watch import SCALE_WATCH_ENABLED, build_scale_watch, send_scale_watch
+    if not SCALE_WATCH_ENABLED:
+        return {"status": "ok", "mode": "DISABLED", "ads": []}
+    config = _per_account_configs()[0]     # main account
+    found = build_scale_watch(config)
+    if slack:
+        send_scale_watch(found, config)
+    return {"status": "ok", "account": config.meta_ad_account_id,
+            "ads": [{k: round(v, 2) if isinstance(v, float) else v for k, v in asdict(r).items()} for r in found]}
+
+
 def run_pace_check(alert: bool = True) -> dict:
     """Hourly: account spend so far vs usual by this hour; Slack alert when running 2x+ fast. alert=False: read only."""
     from pace_alert import check_pace, run_pace_alert
