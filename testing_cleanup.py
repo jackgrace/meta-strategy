@@ -89,15 +89,19 @@ SLOW_BLEED_ENABLED = False
 SLOW_BLEED_DAYS = 14
 SLOW_BLEED_SPEND = 300.0       # 14d spend >= $300 & 14d ROAS < 0.9 -> OFF LOW ROAS
 SLOW_BLEED_ROAS = 0.9
+# LOW ROAS STOPS FOR SCALING ADS ARE OFF (owner's decision, 23 Dec 2026): no scaling ad is turned
+# off for its own ROAS. Story / top-of-funnel ads get cheap clicks but few sales of their own, and
+# Meta keeps giving them delivery for a reason. Scaling is judged on the whole campaign instead.
+# NO ATC and the 14-day LOW SPEND clean-up still run; neither looks at ROAS.
 # Backstop, last 7 complete days, every campaign except TESTING:
 # 7d spend >= $400 & 7d ROAS < 0.5 -> OFF LOW ROAS  (90-day replay: 15 ads stopped, no good ad lost)
-BACKSTOP_ENABLED = True
+BACKSTOP_ENABLED = False
 BACKSTOP_SPEND_7D = 400.0
 BACKSTOP_ROAS_7D = 0.5
 # Second tier: 7d spend >= $1,000 & 7d ROAS < 1.0 -> OFF LOW ROAS
 # (90-day replay: 19 ads stopped, their later $31k earned 0.99, no strong ad lost;
 #  the same 1.0 line at $400 would have stopped 53 ads including LED-PRO-3)
-BACKSTOP2_ENABLED = True
+BACKSTOP2_ENABLED = False
 BACKSTOP2_SPEND_7D = 1000.0
 BACKSTOP2_ROAS_7D = 1.0
 # ...unless the ad's 14-day ROAS is still >= 1.3: then a weak week is a dip, not a decline.
