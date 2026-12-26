@@ -29,11 +29,18 @@ low ROAS over 3/7/14 days) stopped ads that went on to earn the testing average 
 CPA = the account's cost per purchase over the last 14 complete days, all active
 campaigns, LED and MIK/GHK separately (refresh_cpa), so the checkpoint moves with it.
 
-Skips ad sets with OFF or RUN in the name.
+FADING (WEEK_*): $700+ ($900+ LED) over the last 7 COMPLETE days at ROAS < 1.2 -> OFF LOW ROAS,
+at any age. The since-launch checkpoints can't see a test that opened well and then faded
+(Soft-Pink MIK Kit Box: 2.04 over its first $395, then 1.00 over the next 7 days, still 1.24
+since launch).
+
+Skips ad sets carrying an OFF or RUN tag (has_tag). Promo copy such as "80% Off", "Offer" or
+"lights-off" is not a tag.
 FAST_TESTING_LIVE = False -> preview: Slack shows "would turn off", nothing changes.
 """
 
 import logging
+import re
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -76,6 +83,19 @@ BASELINE_MIN_PURCHASES = 40
 STATIC_CPA = {"core": 79.0, "led": 115.0}
 CPA_CLAMP = (0.6, 1.5)         # of the static value, so a tracking glitch can't move the tiers far
 
+# Fading: the last 7 complete days on their own. Replay over 193 testing ad sets (Sep 11 - Dec 26),
+# on top of the rules above: 23 turned off, 2 good ones lost. A 1.4 line lost 4 and a 1.6 line 6
+# for under 10% more spend avoided. Since Nov 5 it avoided $5.5k at 1.09.
+WEEK_ENABLED = True
+WEEK_DAYS = 7
+WEEK_SPEND = {"core": 700.0, "led": 900.0}
+WEEK_KILL_ROAS = 1.2
+
+# A tag is OFF / RUN in capitals as its own word ("Week 39 OFF", "X - OFF LOW ROAS"), or after a
+# spaced dash or as the last word in any case ("X - off", "X off"). A discount ("80% OFF", "$20 OFF") is copy, not a tag.
+_TAG_RE = re.compile(r"(?<![A-Za-z])(?:OFF|RUN)(?![A-Za-z])|\s[-–—]\s*(?i:off|run)(?![A-Za-z])|\s(?i:off|run)\s*$")
+_DISCOUNT_RE = re.compile(r"(?:%|[$£€]\s?\d+(?:\.\d+)?)\s*off(?![a-z])", re.I)
+
 TAG_NO_SALES = " - OFF NO SALES"
 TAG_LOW_ROAS = " - OFF LOW ROAS"
 TAG_PAUSE = " - FAST PAUSE"    # left over from the earlier strike system; cleared at midnight
@@ -97,6 +117,11 @@ class FastAction:
     action: str       # turned_off | would_turn_off | alert | restarted | failed | ...
     reason: str
     level: str = "adset"
+
+
+def has_tag(name: str) -> bool:
+    """True when the name carries a real OFF or RUN tag, ignoring words that merely contain the letters."""
+    return bool(_TAG_RE.search(_DISCOUNT_RE.sub("", name or "")))
 
 
 def _is_led(*names: str) -> bool:
@@ -183,6 +208,16 @@ def drought_reason(s: dict) -> tuple[str, str] | None:
     return None
 
 
+def week_reason(s: dict) -> tuple[str, str] | None:
+    """(tag, reason) when the last WEEK_DAYS complete days alone are under WEEK_KILL_ROAS."""
+    w = s.get("week") or _zero()
+    if not WEEK_ENABLED or w["spend"] < WEEK_SPEND["led" if s["led"] else "core"] or _roas(w) >= WEEK_KILL_ROAS:
+        return None
+    m, life = s["m"], "last 21 days" if s.get("old") else "since launch"
+    return TAG_LOW_ROAS, (f"${w['spend']:.0f} over the last {WEEK_DAYS} days at ROAS {_roas(w):.2f} < {WEEK_KILL_ROAS:g} "
+                          f"({life} ${m['spend']:.0f}, {int(m['purchases'])} purch, ROAS {_roas(m):.2f})")
+
+
 def is_proven(m: dict, led: bool) -> bool:
     return (m["spend"] >= thresholds(led)["check_spend"] and m["purchases"] >= PROVEN_PURCHASES
             and _roas(m) >= PROVEN_ROAS)
@@ -233,7 +268,7 @@ def _testing_rows(config: Config, since: date, until: date) -> list[dict]:
 def adset_snapshots(config: Config, include_old: bool = False) -> list[dict]:
     """Every active testing ad set launched in the last 21 days, with since-launch totals and its top ad.
     include_old=True also returns older ad sets (flagged "old": their totals cover only 21 days), and
-    every snapshot carries "recent": totals for the last DROUGHT_DAYS complete days."""
+    every snapshot carries "recent" and "week": totals for the last DROUGHT_DAYS / WEEK_DAYS complete days."""
     today = _today()
     refresh_cpa(config)
     ads = _fetch_active_testing_ads(config)
@@ -242,7 +277,9 @@ def adset_snapshots(config: Config, include_old: bool = False) -> list[dict]:
     rows = _testing_rows(config, today - timedelta(days=LOOKBACK_DAYS - 1), today)
     totals: dict[str, dict] = defaultdict(_zero)
     recent: dict[str, dict] = defaultdict(_zero)
+    week: dict[str, dict] = defaultdict(_zero)
     recent_from = today - timedelta(days=DROUGHT_DAYS)
+    week_from = today - timedelta(days=WEEK_DAYS)
     by_ad: dict[str, dict[str, dict]] = defaultdict(lambda: defaultdict(lambda: {"spend": 0.0, "name": ""}))
     for r in rows:
         t = totals[r["adset_id"]]
@@ -251,6 +288,9 @@ def adset_snapshots(config: Config, include_old: bool = False) -> list[dict]:
         if recent_from <= r["date"] < today:          # complete days only
             for f in FIELDS:
                 recent[r["adset_id"]][f] += r.get(f, 0)
+        if week_from <= r["date"] < today:
+            for f in FIELDS:
+                week[r["adset_id"]][f] += r.get(f, 0)
         a = by_ad[r["adset_id"]][r["ad_id"]]
         a["spend"] += r["spend"]
         a["name"] = r["ad_name"]
@@ -261,7 +301,7 @@ def adset_snapshots(config: Config, include_old: bool = False) -> list[dict]:
         if not sid or sid in seen:
             continue
         seen.add(sid)
-        if any(t in ad["adset"].upper() for t in ("OFF", "RUN")):
+        if has_tag(ad["adset"]):
             continue
         launched = _launch_date(ad["adset_created"])
         old = not launched or launched < today - timedelta(days=LOOKBACK_DAYS - 1)
@@ -272,7 +312,7 @@ def adset_snapshots(config: Config, include_old: bool = False) -> list[dict]:
             continue
         top = max(by_ad[sid].values(), key=lambda a: a["spend"], default={"spend": 0.0, "name": ""})
         out.append({"adset_id": sid, "adset": ad["adset"], "campaign": ad["campaign"], "launched": launched,
-                    "led": _is_led(ad["adset"], ad["campaign"]), "m": m, "old": old, "recent": recent[sid],
+                    "led": _is_led(ad["adset"], ad["campaign"]), "m": m, "old": old, "recent": recent[sid], "week": week[sid],
                     "top_ad": top["name"], "top_share": top["spend"] / m["spend"] if m["spend"] else 0.0})
     return out
 
@@ -293,9 +333,9 @@ def run_fast_testing(config: Config, dry_run: bool = False) -> list[FastAction]:
     live = FAST_TESTING_LIVE and not dry_run
     today = _today()
     actions: list[FastAction] = []
-    for s in adset_snapshots(config, include_old=DROUGHT_ENABLED):
+    for s in adset_snapshots(config, include_old=DROUGHT_ENABLED or WEEK_ENABLED):
         m, led, sid, name = s["m"], s["led"], s["adset_id"], s["adset"]
-        kill = (None if s["old"] else kill_reason(m, led)) or drought_reason(s)
+        kill = (None if s["old"] else kill_reason(m, led)) or week_reason(s) or drought_reason(s)
         if kill:
             tag, why = kill
             act = FastAction(sid, name, name, "off", "would_turn_off", why)
@@ -417,6 +457,8 @@ def send_fast_testing_report(actions: list[FastAction], config: Config, title: s
             f"Second checkpoint ${core['late_spend']:.0f} (LED ${led['late_spend']:.0f}): ROAS<{LATE_KILL_ROAS:g} → off. "
             + (f"Past the checkpoint, ${DROUGHT_SPEND:.0f}+ over the last {DROUGHT_DAYS} days with 0 purchases → off. "
                if DROUGHT_ENABLED else "")
+            + (f"${WEEK_SPEND['core']:.0f}+ (LED ${WEEK_SPEND['led']:.0f}+) over the last {WEEK_DAYS} days at "
+               f"ROAS<{WEEK_KILL_ROAS:g} → off. " if WEEK_ENABLED else "")
             + "Remove OFF from the name to bring one back.")}]},
     ]
     for kind, heading in groups:
